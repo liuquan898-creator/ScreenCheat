@@ -309,10 +309,10 @@ internal static class PetCatalog
     public const string HackerId = "hacker";
 
     /// <summary>The pet a fresh install shows.</summary>
-    public const string DefaultId = DeskCatPet.Id;
+    public const string DefaultId = DeskCatPet.BlackId;
 
     /// <summary>To add a built-in pet, implement <see cref="IPetAnimation"/> and list it here and in <see cref="CreateBuiltIn"/>.</summary>
-    public static readonly IReadOnlyList<PetChoice> BuiltIn = [DeskCatPet.Choice, .. CatPet.Choices, new(HackerId, "小黑客")];
+    public static readonly IReadOnlyList<PetChoice> BuiltIn = [.. DeskCatPet.Choices, .. CatPet.Choices, new(HackerId, "小黑客")];
 
     /// <summary>
     /// In Pictures rather than AppData: easy to find when dropping a GIF in, and Explorer on some
@@ -342,7 +342,7 @@ internal static class PetCatalog
     public static IPetAnimation CreateBuiltIn(string id) => id switch
     {
         HackerId => new HackerPet(),
-        DeskCatPet.Id => DeskCatPet.Load(),
+        _ when DeskCatPet.IsDeskCat(id) => DeskCatPet.Load(id),
         _ when CatPet.IsCat(id) => CatPet.Load(id),
         _ => throw new ArgumentOutOfRangeException(nameof(id), id, "not a built-in pet"),
     };

@@ -86,29 +86,44 @@ internal sealed class DeskPaws
 }
 
 /// <summary>
-/// The black cat in the hoodie at a little desk, with a keyboard under one paw and a mouse under the
-/// other: it types when you type and moves its mouse when you move yours (<see cref="DeskPaws"/>).
-/// Drawn from three pictures embedded from Pets\: desk.png, desk.type.png (the keyboard paw lifted)
-/// and desk.blink.png (eyes shut); the last two are transparent except where they differ. It
-/// breathes and dozes like the other cats (<see cref="CatMotion"/>), but only above the desk: the
-/// desk and everything on it stay still, so it does not squash, lean or hop either.
+/// Where things are in a desk cat's picture, as fractions of its width and height.
+/// <paramref name="SeamLeft"/>–<paramref name="SeamRight"/> is the back edge of the desk: below it
+/// nothing breathes. The mouse and the paw on it move inside <paramref name="MouseInner"/> around
+/// <paramref name="MouseCentre"/>; out to <paramref name="MouseOuter"/> the move fades out, so the
+/// arm bends and the pad, desk and keyboard stay put. Each ellipse has its own radius left, right,
+/// up and down: the keyboard's end is close on the left, the arm goes up, the pad's edge is below.
+/// </summary>
+/// <param name="Name">The pictures are Pets\&lt;Name&gt;.png, .type.png and .blink.png.</param>
+internal sealed record DeskRig(string Name, PointF SeamLeft, PointF SeamRight, PointF MouseCentre, Reach MouseInner, Reach MouseOuter);
+
+/// <summary>
+/// A cat at a little desk, with a keyboard under one paw and a mouse under the other: it types when
+/// you type and moves its mouse when you move yours (<see cref="DeskPaws"/>). Drawn from three
+/// pictures embedded from Pets\: &lt;name&gt;.png, &lt;name&gt;.type.png (the keyboard paw lifted) and
+/// &lt;name&gt;.blink.png (eyes shut); the last two are transparent except where they differ. It breathes
+/// and dozes like the other cats (<see cref="CatMotion"/>), but only above the desk: the desk and
+/// everything on it stay still, so it does not squash, lean or hop either.
 /// </summary>
 internal sealed class DeskCatPet : IPetAnimation, IReactivePet
 {
-    public const string Id = CatPet.IdPrefix + "desk";
+    public const string BlackId = CatPet.IdPrefix + "desk";
 
-    public static readonly PetChoice Choice = new(Id, "黑猫桌前");
+    /// <summary>The orange cat used to hug a pink laptop; it kept its id, so whoever picked it gets this one.</summary>
+    public const string OrangeId = CatPet.IdPrefix + "laptop";
 
-    // Where things are in desk.png, as fractions of its width and height. SeamLeft–SeamRight is the
-    // back edge of the desk: below it nothing breathes. The mouse and the paw on it move inside an
-    // inner ellipse around MouseCentre; between it and an outer one the move fades out, so the arm
-    // bends and the pad, desk and keyboard stay put. Each has its own radius left, right, up and
-    // down: the keyboard's end is close on the left, the arm goes up, the pad's edge is near below.
-    private static readonly PointF SeamLeft = new(0.1879f, 0.6499f), SeamRight = new(0.91f, 0.7434f);
-    private static readonly PointF MouseCentre = new(0.6257f, 0.725f);
-    private static readonly Reach MouseInner = new(Left: 0.062f, Right: 0.071f, Up: 0.055f, Down: 0.058f);
-    private static readonly Reach MouseOuter = new(Left: 0.09f, Right: 0.131f, Up: 0.115f, Down: 0.09f);
+    public static readonly IReadOnlyList<PetChoice> Choices = [new(BlackId, "黑猫桌前"), new(OrangeId, "橘猫敲电脑")];
 
+    private static readonly Dictionary<string, DeskRig> Rigs = new()
+    {
+        [BlackId] = new("desk", new(0.1879f, 0.6499f), new(0.91f, 0.7434f), new(0.6257f, 0.725f),
+            new Reach(Left: 0.062f, Right: 0.071f, Up: 0.055f, Down: 0.058f),
+            new Reach(Left: 0.09f, Right: 0.131f, Up: 0.115f, Down: 0.09f)),
+        [OrangeId] = new("laptop", new(0.0829f, 0.6302f), new(0.8849f, 0.695f), new(0.5872f, 0.6814f),
+            new Reach(Left: 0.0608f, Right: 0.0608f, Up: 0.0616f, Down: 0.0616f),
+            new Reach(Left: 0.0882f, Right: 0.152f, Up: 0.1328f, Down: 0.0972f)),
+    };
+
+    private readonly DeskRig _rig;
     private readonly Bitmap _picture, _typing, _blink; // _typing is the whole picture with the paw up
     private readonly SizeF _fitted;
     private readonly CatMotion _motion = new(CatStyle.BreathOnly);
@@ -119,8 +134,9 @@ internal sealed class DeskCatPet : IPetAnimation, IReactivePet
     private Size _cachedSize;
     private Bitmap? _cachedPicture, _cachedTyping, _cachedBlink, _moved;
 
-    private DeskCatPet(Bitmap picture, Bitmap typing, Bitmap blink)
+    private DeskCatPet(DeskRig rig, Bitmap picture, Bitmap typing, Bitmap blink)
     {
+        _rig = rig;
         _picture = picture;
         _typing = typing;
         _blink = blink;
@@ -131,14 +147,17 @@ internal sealed class DeskCatPet : IPetAnimation, IReactivePet
 
     public int FrameInterval => _motion.Lively || _paws.Lively ? 15 : 30;
 
-    public static DeskCatPet Load()
+    public static bool IsDeskCat(string id) => Rigs.ContainsKey(id);
+
+    public static DeskCatPet Load(string id)
     {
+        DeskRig rig = Rigs[id];
         Bitmap? picture = null, typing = null, blink = null;
         try
         {
-            picture = Required("desk.png");
-            blink = Required("desk.blink.png");
-            using Bitmap pawUp = Required("desk.type.png");
+            picture = Required(rig.Name + ".png");
+            blink = Required(rig.Name + ".blink.png");
+            using Bitmap pawUp = Required(rig.Name + ".type.png");
             typing = new Bitmap(picture.Width, picture.Height, PixelFormat.Format32bppPArgb);
             using (Graphics g = Graphics.FromImage(typing))
             {
@@ -149,7 +168,7 @@ internal sealed class DeskCatPet : IPetAnimation, IReactivePet
                 g.DrawImage(picture, all);
                 g.DrawImage(pawUp, all);
             }
-            return new DeskCatPet(picture, typing, blink);
+            return new DeskCatPet(rig, picture, typing, blink);
         }
         catch
         {
@@ -219,8 +238,8 @@ internal sealed class DeskCatPet : IPetAnimation, IReactivePet
             posed = MoveMouse(posed, dx, dy);
 
         // The desk's back edge in device pixels; above it the cat breathes, stretching away from it.
-        float seamX = left + SeamLeft.X * width, seamY = top + SeamLeft.Y * height;
-        float slope = (SeamRight.Y - SeamLeft.Y) * height / ((SeamRight.X - SeamLeft.X) * width);
+        float seamX = left + _rig.SeamLeft.X * width, seamY = top + _rig.SeamLeft.Y * height;
+        float slope = (_rig.SeamRight.Y - _rig.SeamLeft.Y) * height / ((_rig.SeamRight.X - _rig.SeamLeft.X) * width);
         using var outline = new GraphicsPath();
         outline.AddPolygon([new PointF(0, 0), new PointF(pixels.Width, 0),
             new PointF(pixels.Width, seamY + slope * (pixels.Width - seamX)), new PointF(0, seamY - slope * seamX)]);
@@ -288,8 +307,8 @@ internal sealed class DeskCatPet : IPetAnimation, IReactivePet
             for (int y = 0; y < height; y++)
                 Buffer.MemoryCopy(src + y * from.Stride, dst + y * to.Stride, to.Stride, width * 4);
 
-            float cx = MouseCentre.X * width, cy = MouseCentre.Y * height;
-            Reach inner = MouseInner.Scaled(width, height), outer = MouseOuter.Scaled(width, height);
+            float cx = _rig.MouseCentre.X * width, cy = _rig.MouseCentre.Y * height;
+            Reach inner = _rig.MouseInner.Scaled(width, height), outer = _rig.MouseOuter.Scaled(width, height);
             int x0 = Math.Max(0, (int)(cx - outer.Left)), x1 = Math.Min(width - 1, (int)(cx + outer.Right) + 1);
             int y0 = Math.Max(0, (int)(cy - outer.Up)), y1 = Math.Min(height - 1, (int)(cy + outer.Down) + 1);
             for (int y = y0; y <= y1; y++)

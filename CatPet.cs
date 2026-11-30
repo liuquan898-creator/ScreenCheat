@@ -19,7 +19,6 @@ internal sealed class CatPet : IPetAnimation, IReactivePet
     public static readonly IReadOnlyList<PetChoice> Choices =
     [
         new(IdPrefix + "hoodie", "黑猫卫衣"),
-        new(IdPrefix + "laptop", "橘猫敲电脑"),
         new(IdPrefix + "box", "纸箱奶牛猫"),
         new(IdPrefix + "ragdoll", "布偶猫抱鱼"),
         new(IdPrefix + "headphones", "三花听歌"),
