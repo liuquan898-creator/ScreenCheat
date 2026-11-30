@@ -17,7 +17,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- The built-in cats, loaded by CatPet as "Pets.<file name>". -->
+    <!-- The built-in cats' pictures, loaded by CatArt as "Pets.<file name>". -->
     <EmbeddedResource Include="Pets\*.png" LogicalName="Pets.%(Filename)%(Extension)" />
   </ItemGroup>
 

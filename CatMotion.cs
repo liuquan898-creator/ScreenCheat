@@ -9,6 +9,16 @@ namespace ScreenCheat;
 /// <param name="DozeSeconds">How long it has been asleep, or -1 when awake.</param>
 internal readonly record struct CatPose(float StretchY, float StretchX, float Shear, float Lift, float EyesClosed, double DozeSeconds);
 
+/// <summary>Which whole-picture reactions a cat uses. The desk cat answers with its paws instead, and its desk must not squash, lean or hop.</summary>
+/// <param name="Squash">Keys and clicks press it down; keys also tip it left and right.</param>
+/// <param name="Lean">It leans towards the cursor.</param>
+/// <param name="Hop">It hops when woken.</param>
+internal sealed record CatStyle(bool Squash, bool Lean, bool Hop)
+{
+    public static readonly CatStyle WholePicture = new(Squash: true, Lean: true, Hop: true);
+    public static readonly CatStyle BreathOnly = new(Squash: false, Lean: false, Hop: false);
+}
+
 /// <summary>
 /// How a built-in cat moves: a small, slow breath; a press and spring-back for every key or click
 /// (keys also tip it left and right in turn, like two paws typing); a lean towards the cursor while
@@ -46,6 +56,7 @@ internal sealed class CatMotion
     private const double SpringStep = 0.004;
     private const float Settled = 0.0005f;
 
+    private readonly CatStyle _style;
     private readonly Random _random = new(7);
     private double _time = double.NaN;
     private double _breathPhase, _cycleScale = 1;
@@ -53,6 +64,8 @@ internal sealed class CatMotion
     private int _tipSide = 1;
     private double _lastActivity, _lastCursorMove = double.NegativeInfinity;
     private double _asleepAt = double.NaN, _hopAt = double.NaN;
+
+    public CatMotion(CatStyle style) => _style = style;
 
     /// <summary>True while it bounces: worth drawing at a higher frame rate.</summary>
     public bool Lively =>
@@ -77,6 +90,8 @@ internal sealed class CatMotion
             Wake(seconds);
             return;
         }
+        if (!_style.Squash)
+            return;
         switch (stimulus)
         {
             case PetStimulus.Key:
@@ -95,7 +110,8 @@ internal sealed class CatMotion
     {
         _lastActivity = seconds;
         _lastCursorMove = seconds;
-        _leanTarget = MaxLean * offset / MathF.Sqrt(offset * offset + LeanReach * LeanReach * 3);
+        if (_style.Lean)
+            _leanTarget = MaxLean * offset / MathF.Sqrt(offset * offset + LeanReach * LeanReach * 3);
         if (Asleep)
             Wake(seconds);
     }
@@ -131,7 +147,8 @@ internal sealed class CatMotion
     private void Wake(double seconds)
     {
         _asleepAt = double.NaN;
-        _hopAt = seconds;
+        if (_style.Hop)
+            _hopAt = seconds;
     }
 
     /// <summary>How much taller than drawn the cat is now, as a share of its height.</summary>
