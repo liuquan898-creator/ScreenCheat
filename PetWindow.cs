@@ -137,6 +137,12 @@ internal sealed class PetWindow : NativeWindow, IDisposable
             case WM_MOUSEACTIVATE:
                 m.Result = MA_NOACTIVATE;
                 return;
+            case WM_SETCURSOR:
+                // The window class has no cursor, so without this the pointer keeps whatever the last
+                // window set: a spinner, an I-beam. A hand says it can be stroked, dragged and right-clicked.
+                Cursor.Current = Cursors.Hand;
+                m.Result = 1;
+                return;
             case WM_LBUTTONDOWN:
                 _dragging = true;
                 _dragCursorStart = ToScreen(m.LParam);
