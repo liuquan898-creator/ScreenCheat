@@ -30,8 +30,11 @@ internal sealed class Settings
     /// <summary>Show the desktop pet while protection is on.</summary>
     public bool ShowPet { get; set; } = true;
 
-    /// <summary>Which look the pet has: a built-in id ("hoodie", "hacker", …) or "file:name" for %AppData%\ScreenCheat\pets\name.png.</summary>
-    public string PetLook { get; set; } = PetLooks.DefaultId;
+    /// <summary>Which pet: a built-in name ("cat:hoodie", "hacker", …) or a file or folder name in the pets folder.</summary>
+    public string Pet { get; set; } = PetCatalog.DefaultId;
+
+    /// <summary>Pet size on top of the monitor's scale: 0.75, 1 or 1.5.</summary>
+    public float PetZoom { get; set; } = 1f;
 
     /// <summary>Where the user last dropped the pet (top-left, physical pixels); null = bottom-right of the primary screen.</summary>
     public int? PetX { get; set; }

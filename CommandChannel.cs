@@ -22,6 +22,16 @@ internal static class CommandChannel
 
     private const int TimeoutMs = 5000;
 
+    /// <summary>Process id of the running instance, or 0 if none is running.</summary>
+    public static uint RunningProcessId()
+    {
+        IntPtr window = FindWindowExW(HWND_MESSAGE, IntPtr.Zero, null, WindowCaption);
+        if (window == IntPtr.Zero)
+            return 0;
+        GetWindowThreadProcessId(window, out uint processId);
+        return processId;
+    }
+
     /// <summary>Sends a command to the running instance. False if none answered.</summary>
     public static bool TrySend(int command, out bool active)
     {

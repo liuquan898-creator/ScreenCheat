@@ -45,7 +45,11 @@ internal static class ScreenCapture
     private static readonly HashSet<string> DesktopClasses = new(StringComparer.Ordinal) { "Progman", "WorkerW" };
 
     /// <param name="covered">Screen areas under the protection overlays, in physical pixels; empty when protection is off.</param>
-    public static ScreenSnapshot Take(IReadOnlyList<Rectangle> covered)
+    /// <param name="overlayProcess">
+    /// The process that owns the overlays, when that is not this one (<c>--capture</c> runs in a
+    /// second launch). Its windows are left out of the rebuilt picture, like our own.
+    /// </param>
+    public static ScreenSnapshot Take(IReadOnlyList<Rectangle> covered, uint overlayProcess = 0)
     {
         Rectangle bounds = SystemInformation.VirtualScreen;
         var image = new DibBitmap(bounds.Size); // starts out black
@@ -70,7 +74,7 @@ internal static class ScreenCapture
                 }
             }
 
-            List<WindowInfo> windows = EnumerateWindows();
+            List<WindowInfo> windows = EnumerateWindows(overlayProcess);
             if (covered.Count > 0)
                 Rebuild(image, bounds, covered, windows);
 
@@ -225,7 +229,7 @@ internal static class ScreenCapture
     }
 
     /// <summary>Visible, uncloaked, non-minimized top-level windows of other processes, topmost first.</summary>
-    private static List<WindowInfo> EnumerateWindows()
+    private static List<WindowInfo> EnumerateWindows(uint overlayProcess)
     {
         uint self = (uint)Environment.ProcessId;
         var windows = new List<WindowInfo>();
@@ -235,7 +239,7 @@ internal static class ScreenCapture
             if (!IsWindowVisible(hwnd) || IsIconic(hwnd))
                 return true;
             GetWindowThreadProcessId(hwnd, out uint pid);
-            if (pid == self) // our overlays, pet and menus
+            if (pid == self || pid == overlayProcess) // our overlays, pet and menus
                 return true;
             if (DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 && cloaked != 0)
                 return true; // other virtual desktop, suspended app, hidden shell surface
