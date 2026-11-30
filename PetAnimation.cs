@@ -25,19 +25,20 @@ internal interface IPetAnimation : IDisposable
     void Draw(Graphics g, float scale, Size pixels, float seconds);
 }
 
-/// <summary>The built-in hooded hacker, drawn by <see cref="PetArt"/>.</summary>
-internal sealed class HackerPet : IPetAnimation
+/// <summary>A built-in pet drawn in code (<see cref="PetArt"/>, <see cref="KnightArt"/>), sharp at any scale.</summary>
+/// <param name="draw">Draws the picture at a time in seconds, in logical units.</param>
+internal sealed class DrawnPet(Size size, int frameInterval, Action<Graphics, float> draw) : IPetAnimation
 {
-    public Size Size => new(PetArt.Width, PetArt.Height);
+    public Size Size => size;
 
-    public int FrameInterval => 66; // ~15 fps is plenty for a small idle animation
+    public int FrameInterval => frameInterval;
 
     public int FrameAt(float seconds) => -1;
 
     public void Draw(Graphics g, float scale, Size pixels, float seconds)
     {
         g.ScaleTransform(scale, scale);
-        PetArt.Draw(g, seconds);
+        draw(g, seconds);
     }
 
     public void Dispose()
@@ -274,9 +275,10 @@ internal sealed class PetLoadException(string message) : Exception(message);
 internal static class PetCatalog
 {
     public const string HackerId = "hacker";
+    public const string KnightId = "knight";
 
     /// <summary>To add a built-in pet, implement <see cref="IPetAnimation"/> and list it here and in <see cref="CreateBuiltIn"/>.</summary>
-    public static readonly IReadOnlyList<PetChoice> BuiltIn = [new(HackerId, "小黑客")];
+    public static readonly IReadOnlyList<PetChoice> BuiltIn = [new(HackerId, "小黑客"), new(KnightId, "暗骑士")];
 
     /// <summary>
     /// In Pictures rather than AppData: easy to find when dropping a GIF in, and Explorer on some
@@ -305,7 +307,9 @@ internal static class PetCatalog
 
     public static IPetAnimation CreateBuiltIn(string id) => id switch
     {
-        HackerId => new HackerPet(),
+        // ~15 fps is plenty for the hacker's idle loop; the knight's quick cut needs 25.
+        HackerId => new DrawnPet(new Size(PetArt.Width, PetArt.Height), 66, PetArt.Draw),
+        KnightId => new DrawnPet(new Size(KnightArt.Width, KnightArt.Height), 40, KnightArt.Draw),
         _ => throw new ArgumentOutOfRangeException(nameof(id), id, "not a built-in pet"),
     };
 
