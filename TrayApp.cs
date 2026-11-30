@@ -44,12 +44,8 @@ internal sealed partial class TrayApp : ApplicationContext
             BuildMenu();
             e.Cancel = false;
         };
+        // Clicking the icon does nothing, so a stray click can't turn protection off; the menu and the hotkey toggle it.
         _tray = new NotifyIcon { Icon = _iconOff, ContextMenuStrip = _menu, Visible = true };
-        _tray.MouseClick += (_, e) =>
-        {
-            if (e.Button == MouseButtons.Left)
-                Toggle();
-        };
 
         _hotkeyWindow.Pressed += Toggle;
         _hotkeyWindow.CommandReceived = HandleCommand;
@@ -72,7 +68,7 @@ internal sealed partial class TrayApp : ApplicationContext
         if (!_overlays.Active)
         {
             _tray.ShowBalloonTip(4000, AppName, _hotkeyRegistered
-                ? $"已在托盘运行。按 {_hotkey} 或单击托盘图标开关防录屏；开启时按 {_snipHotkey} 截图。"
+                ? $"已在托盘运行。按 {_hotkey} 或在托盘菜单里开关防录屏；开启时按 {_snipHotkey} 截图。"
                 : $"已在托盘运行。热键 {_hotkey} 被其他程序占用，请在托盘菜单里修改。", ToolTipIcon.Info);
         }
     }
