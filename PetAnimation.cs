@@ -12,17 +12,50 @@ internal interface IPetAnimation : IDisposable
     /// <summary>Size at 100% (96 DPI, zoom 1), in logical pixels.</summary>
     Size Size { get; }
 
-    /// <summary>How often the pet window checks for a new frame, in milliseconds.</summary>
+    /// <summary>How often the pet window checks for a new frame, in milliseconds. Read again after every frame.</summary>
     int FrameInterval { get; }
 
     /// <summary>The frame showing at <paramref name="seconds"/>, or -1 when every tick is a new picture.</summary>
-    int FrameAt(float seconds);
+    int FrameAt(double seconds);
 
     /// <summary>
     /// Draws the picture at <paramref name="seconds"/> onto a cleared surface of <paramref name="pixels"/>,
     /// which is <see cref="PetCatalog.PixelSize"/> of <see cref="Size"/> at <paramref name="scale"/>.
     /// </summary>
-    void Draw(Graphics g, float scale, Size pixels, float seconds);
+    /// <remarks>
+    /// Seconds are a double because the pet can run for days: a float second count has 8 ms steps
+    /// after a day and 16 ms after two, which a 30 fps animation shows as stutter.
+    /// </remarks>
+    void Draw(Graphics g, float scale, Size pixels, double seconds);
+}
+
+/// <summary>Something the user just did that a <see cref="IReactivePet"/> may react to.</summary>
+internal enum PetStimulus
+{
+    /// <summary>The pet window has just been shown. Counts as the user being around, nothing more.</summary>
+    Shown,
+
+    /// <summary>A key went down (auto-repeat of a held key does not count).</summary>
+    Key,
+
+    /// <summary>A mouse button went down.</summary>
+    Click,
+
+    /// <summary>The mouse wheel turned.</summary>
+    Wheel,
+}
+
+/// <summary>
+/// A pet that reacts to the user's typing and mouse. The pet window feeds it only while it is
+/// showing, and only "a key went down", "a button went down", "the wheel turned" and where the cursor
+/// is: never which key.
+/// </summary>
+internal interface IReactivePet
+{
+    void Notice(PetStimulus stimulus, double seconds);
+
+    /// <summary>The cursor has moved to <paramref name="cursor"/>: logical pixels from the pet's top-left, at zoom 1.</summary>
+    void Watch(PointF cursor, double seconds);
 }
 
 /// <summary>The built-in hooded hacker, drawn by <see cref="PetArt"/>.</summary>
@@ -32,12 +65,12 @@ internal sealed class HackerPet : IPetAnimation
 
     public int FrameInterval => 66; // ~15 fps is plenty for a small idle animation
 
-    public int FrameAt(float seconds) => -1;
+    public int FrameAt(double seconds) => -1;
 
-    public void Draw(Graphics g, float scale, Size pixels, float seconds)
+    public void Draw(Graphics g, float scale, Size pixels, double seconds)
     {
         g.ScaleTransform(scale, scale);
-        PetArt.Draw(g, seconds);
+        PetArt.Draw(g, (float)seconds);
     }
 
     public void Dispose()
@@ -82,7 +115,7 @@ internal sealed class FramePet : IPetAnimation
 
     public int FrameCount => _frames.Length;
 
-    public int FrameAt(float seconds)
+    public int FrameAt(double seconds)
     {
         if (_frames.Length == 1)
             return 0;
@@ -91,7 +124,7 @@ internal sealed class FramePet : IPetAnimation
         return i >= 0 ? i + 1 : ~i;
     }
 
-    public void Draw(Graphics g, float scale, Size pixels, float seconds)
+    public void Draw(Graphics g, float scale, Size pixels, double seconds)
     {
         int index = FrameAt(seconds);
         Bitmap frame = _frames[index];
