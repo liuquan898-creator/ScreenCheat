@@ -19,6 +19,9 @@ internal sealed class OverlayWindow : NativeWindow, IDisposable
     // is see-through from its very first frame, before WM_PAINT has run.
     private static readonly Color KeyColor = Color.Black;
 
+    /// <summary>Window caption, which <see cref="CaptureCommand"/> looks for from another process.</summary>
+    public const string Caption = "ScreenCheat Overlay";
+
     private readonly Size _size;
 
     /// <param name="bounds">Monitor bounds in physical pixels.</param>
@@ -30,7 +33,7 @@ internal sealed class OverlayWindow : NativeWindow, IDisposable
 
         CreateHandle(new CreateParams
         {
-            Caption = "ScreenCheat Overlay",
+            Caption = OverlayWindow.Caption,
             X = bounds.X,
             Y = bounds.Y,
             Width = bounds.Width,

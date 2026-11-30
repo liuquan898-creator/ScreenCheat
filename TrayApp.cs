@@ -720,7 +720,7 @@ internal sealed partial class TrayApp : ApplicationContext
     }
 
     /// <summary>The number Windows shows for a monitor, taken from its \\.\DISPLAYn device name.</summary>
-    private static int DisplayNumber(Screen screen)
+    internal static int DisplayNumber(Screen screen)
     {
         Match match = DisplayNumberRegex().Match(screen.DeviceName);
         return match.Success ? int.Parse(match.Groups[1].Value) : 0;

@@ -13,6 +13,8 @@ internal static class Program
     /// <c>--status</c>: exit code 1 if protection is on, 0 if off, 2 if no instance is running.
     /// <c>--screenshot</c>: open the running instance's screenshot UI (exit code 0), or 2 if none is running.
     /// <c>--exit</c>: tell the running instance to quit, then return.
+    /// <c>--capture &lt;file&gt; [--display N]</c>: save what the screen shows (all monitors, or display N)
+    /// to a PNG / JPG / BMP without turning protection off; exit code 0 when saved, 1 otherwise.
     /// <c>--test-no-affinity</c>: verification only; overlays are created without the capture mark,
     /// so a screenshot shows whether they really are see-through.
     /// </summary>
@@ -28,6 +30,10 @@ internal static class Program
             }
             return 0;
         }
+
+        int captureAt = Array.FindIndex(args, arg => arg.Equals("--capture", StringComparison.OrdinalIgnoreCase));
+        if (captureAt >= 0)
+            return CaptureCommand.Run(args, captureAt);
 
         int? command = HasArg(args, "--status") ? CommandChannel.Status
             : HasArg(args, "--on") ? CommandChannel.On
