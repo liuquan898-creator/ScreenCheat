@@ -6,16 +6,18 @@ namespace ScreenCheat;
 
 /// <summary>
 /// The desktop pet shown while protection is on: a small always-on-top, per-pixel-alpha
-/// window that plays <see cref="PetArt"/>. Drag it with the left button; the right button
-/// asks for the app menu. It never takes focus.
+/// window that plays an <see cref="IPetAnimation"/>. Drag it with the left button; the right
+/// button asks for the app menu. It never takes focus.
 /// </summary>
 internal sealed class PetWindow : NativeWindow, IDisposable
 {
-    private const int FrameMs = 66;   // ~15 fps is plenty for a small idle animation
     private const int MarginLogical = 16;
 
-    private readonly System.Windows.Forms.Timer _frames = new() { Interval = FrameMs };
-    private readonly long _start = Environment.TickCount64;
+    private readonly System.Windows.Forms.Timer _frames = new();
+    private IPetAnimation _animation;
+    private float _zoom;
+    private long _start = Environment.TickCount64;
+    private int _shownFrame = int.MinValue; // what the window shows now; skips redrawing an unchanged frame
     private Size _size;
     private float _scale;
     private IntPtr _memDc, _dib, _oldBitmap;
@@ -24,8 +26,12 @@ internal sealed class PetWindow : NativeWindow, IDisposable
     private bool _dragging;
     private Point _dragCursorStart, _dragWindowStart;
 
-    public PetWindow()
+    /// <param name="zoom">Size multiplier on top of the monitor's scale (the 小 / 中 / 大 menu).</param>
+    public PetWindow(IPetAnimation animation, float zoom)
     {
+        _animation = animation;
+        _zoom = zoom;
+        _frames.Interval = animation.FrameInterval;
         CreateHandle(new CreateParams
         {
             Caption = "ScreenCheat Pet",
@@ -35,6 +41,23 @@ internal sealed class PetWindow : NativeWindow, IDisposable
             Height = 1,
         });
         _frames.Tick += (_, _) => Render();
+    }
+
+    /// <summary>Plays another animation, or the same one at another size. The window keeps its top-left corner.</summary>
+    public void SetAnimation(IPetAnimation animation, float zoom)
+    {
+        if (ReferenceEquals(animation, _animation) && zoom == _zoom)
+            return;
+        bool restart = !ReferenceEquals(animation, _animation);
+        _animation = animation;
+        _zoom = zoom;
+        _frames.Interval = animation.FrameInterval;
+        if (restart)
+            _start = Environment.TickCount64;
+        _shownFrame = int.MinValue;
+        UpdateScale();
+        if (Visible)
+            Render();
     }
 
     /// <summary>Raised after the user drops the pet somewhere new (top-left, physical pixels).</summary>
@@ -48,7 +71,11 @@ internal sealed class PetWindow : NativeWindow, IDisposable
     public Point Location => GetWindowRect(Handle, out RECT r) ? new Point(r.Left, r.Top) : Point.Empty;
 
     /// <summary>Shows the pet at a saved position, or bottom-right of the primary screen if that is null or off-screen.</summary>
-    public void Show(Point? savedTopLeft)
+    /// <param name="below">
+    /// A topmost window to slot the pet in under (the lowest overlay while protection is on), so it
+    /// never shows above it even for a moment; zero puts it at the top.
+    /// </param>
+    public void Show(Point? savedTopLeft, IntPtr below)
     {
         Point target;
         if (savedTopLeft is Point saved && IsOnScreen(saved))
@@ -68,8 +95,9 @@ internal sealed class PetWindow : NativeWindow, IDisposable
             MoveTo(target);
         }
 
+        _shownFrame = int.MinValue;
         Render();
-        SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        SetWindowPos(Handle, below != IntPtr.Zero ? below : HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         Visible = true;
         _frames.Start();
     }
@@ -168,10 +196,11 @@ internal sealed class PetWindow : NativeWindow, IDisposable
 
     private void UpdateScale()
     {
-        float scale = GetDpiForWindow(Handle) / 96f;
-        if (scale <= 0)
-            scale = 1f;
-        var size = new Size((int)Math.Ceiling(PetArt.Width * scale), (int)Math.Ceiling(PetArt.Height * scale));
+        float dpiScale = GetDpiForWindow(Handle) / 96f;
+        if (dpiScale <= 0)
+            dpiScale = 1f;
+        float scale = dpiScale * _zoom;
+        Size size = PetCatalog.PixelSize(_animation.Size, scale);
         if (scale == _scale && size == _size && _surface is not null)
             return;
         _scale = scale;
@@ -208,7 +237,7 @@ internal sealed class PetWindow : NativeWindow, IDisposable
 
         _surface = new Bitmap(_size.Width, _size.Height, _size.Width * 4, PixelFormat.Format32bppPArgb, bits);
         _graphics = Graphics.FromImage(_surface);
-        _graphics.ScaleTransform(_scale, _scale);
+        _shownFrame = int.MinValue;
     }
 
     private void FreeSurface()
@@ -234,8 +263,16 @@ internal sealed class PetWindow : NativeWindow, IDisposable
     {
         if (_graphics is null)
             return;
+        float seconds = (Environment.TickCount64 - _start) / 1000f;
+        int frame = _animation.FrameAt(seconds);
+        if (frame >= 0 && frame == _shownFrame)
+            return;
+        _shownFrame = frame;
+
         _graphics.Clear(Color.Transparent);
-        PetArt.Draw(_graphics, (Environment.TickCount64 - _start) / 1000f);
+        System.Drawing.Drawing2D.GraphicsState state = _graphics.Save();
+        _animation.Draw(_graphics, _scale, _size, seconds);
+        _graphics.Restore(state);
         _graphics.Flush(System.Drawing.Drawing2D.FlushIntention.Sync);
 
         var size = new SIZE { Width = _size.Width, Height = _size.Height };

@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
@@ -26,6 +27,11 @@ internal sealed partial class TrayApp : ApplicationContext
     private bool _hotkeyRegistered;
     private bool _hotkeyDialogOpen;
     private PetWindow? _pet;
+    private IPetAnimation _petAnimation = new HackerPet(); // what the pet window plays
+    private string _petId = PetCatalog.HackerId;           // which pet _petAnimation is
+    private float _petDecodedScale;                        // the largest scale its frames were decoded for
+    private string? _petLoading;                           // "id|scale" being decoded in the background
+    private string? _petFailed;                            // failed to load; not retried until picked again
     private bool _capturing;
     private SnipWindow? _snip;
     private ScreenSnapshot? _shot;
@@ -60,6 +66,8 @@ internal sealed partial class TrayApp : ApplicationContext
         _snipHook = new KeyboardHook(_ui, _snipHotkey);
         _snipHook.Pressed += StartScreenshot;
 
+        // A picture from the pets folder decodes in the background; protection does not wait for it.
+        LoadPet(userAsked: false);
         if (startEnabled ?? _settings.EnableOnStart)
             Enable();
         UpdateTray();
@@ -82,6 +90,7 @@ internal sealed partial class TrayApp : ApplicationContext
             CloseSnip(restorePet: false);
             _overlays.Dispose();
             _pet?.Dispose();
+            _petAnimation.Dispose();
             _hotkeyWindow.Dispose();
             _tray.Dispose();
             _menu.Dispose();
@@ -154,11 +163,21 @@ internal sealed partial class TrayApp : ApplicationContext
             HidePet();
             return;
         }
+        // Never over the screenshot UI; closing it brings the pet back.
+        if (_capturing || _snip is not null)
+            return;
+        LoadPet(userAsked: false);
+        if (_petId != WantedPet)
+        {
+            // The chosen pet is still decoding: show nothing rather than the old one for a moment.
+            HidePet();
+            return;
+        }
         try
         {
             if (_pet is null)
             {
-                _pet = new PetWindow();
+                _pet = new PetWindow(_petAnimation, PetZoom);
                 _pet.Moved += location =>
                 {
                     _settings.PetX = location.X;
@@ -167,8 +186,12 @@ internal sealed partial class TrayApp : ApplicationContext
                 };
                 _pet.MenuRequested += ShowMenuAtCursor;
             }
+            else
+            {
+                _pet.SetAnimation(_petAnimation, PetZoom);
+            }
             Point? saved = _settings.PetX is int x && _settings.PetY is int y ? new Point(x, y) : null;
-            _pet.Show(saved);
+            _pet.Show(saved, _overlays.Lowest);
             _overlays.Companion = _pet.Handle;
         }
         catch (Win32Exception)
@@ -176,6 +199,149 @@ internal sealed partial class TrayApp : ApplicationContext
             // The pet is only a status hint; protection works without it.
             HidePet();
         }
+    }
+
+    /// <summary>Shows, swaps or hides the pet to match the settings, if protection is on.</summary>
+    private void RefreshPet()
+    {
+        if (_overlays.Active)
+            ShowOrHidePet();
+    }
+
+    private float PetZoom => _settings.PetZoom is >= 0.5f and <= 2f ? _settings.PetZoom : 1f;
+
+    /// <summary>The pet the settings ask for, or the hacker when that one is gone or would not load.</summary>
+    private string WantedPet =>
+        _settings.Pet != _petFailed && PetCatalog.Exists(_settings.Pet) ? _settings.Pet : PetCatalog.HackerId;
+
+    /// <summary>
+    /// Makes sure the wanted pet is loaded. Built-in pets switch at once; pictures from the pets
+    /// folder are decoded in the background (a big GIF takes a moment) and swapped in when ready.
+    /// </summary>
+    private void LoadPet(bool userAsked)
+    {
+        string id = WantedPet;
+        if (PetCatalog.IsBuiltIn(id))
+        {
+            _petLoading = null;
+            if (_petId != id)
+                SwapPet(PetCatalog.CreateBuiltIn(id), id, 0);
+            return;
+        }
+
+        float scale = MaxMonitorScale() * PetZoom;
+        if (_petId == id && _petDecodedScale >= scale)
+        {
+            _petLoading = null;
+            return;
+        }
+        string key = FormattableString.Invariant($"{id}|{scale}");
+        if (_petLoading == key)
+            return;
+        _petLoading = key;
+        string path = PetCatalog.PathOf(id);
+        Task.Run(() => FramePet.Load(path, scale)).ContinueWith(
+            task => _ui.Post(_ => OnPetLoaded(task, id, key, scale, userAsked), null), TaskScheduler.Default);
+    }
+
+    private void OnPetLoaded(Task<FramePet> task, string id, string key, float scale, bool userAsked)
+    {
+        if (_petLoading != key)
+        {
+            // Another pet was picked while this one decoded.
+            if (task.IsCompletedSuccessfully)
+                task.Result.Dispose();
+            return;
+        }
+        _petLoading = null;
+
+        if (!task.IsCompletedSuccessfully)
+        {
+            _petFailed = id;
+            if (userAsked)
+            {
+                // Back to what was playing before the user picked this one.
+                _settings.Pet = _petId;
+                _settings.Save();
+                MessageBox.Show($"无法使用宠物「{id}」：{DescribePetError(task.Exception?.GetBaseException())}",
+                    AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            LoadPet(userAsked: false);
+            RefreshPet();
+            return;
+        }
+        SwapPet(task.Result, id, scale);
+    }
+
+    private void SwapPet(IPetAnimation animation, string id, float decodedScale)
+    {
+        IPetAnimation old = _petAnimation;
+        _petAnimation = animation;
+        _petId = id;
+        _petDecodedScale = decodedScale;
+        _pet?.SetAnimation(animation, PetZoom);
+        old.Dispose();
+        RefreshPet();
+    }
+
+    private static string DescribePetError(Exception? error) => error switch
+    {
+        PetLoadException e => e.Message,
+        FileNotFoundException or DirectoryNotFoundException => "找不到这个文件",
+        IOException or UnauthorizedAccessException => error.Message,
+        _ => "认不出这个图片，只支持 GIF 和 PNG",
+    };
+
+    /// <summary>Picks a pet from the menu; null hides it.</summary>
+    private void SetPet(string? id)
+    {
+        _settings.ShowPet = id is not null;
+        if (id is not null)
+        {
+            _settings.Pet = id;
+            if (_petFailed == id)
+                _petFailed = null;
+        }
+        _settings.Save();
+        if (id is not null)
+            LoadPet(userAsked: true);
+        RefreshPet();
+    }
+
+    private void SetPetZoom(float zoom)
+    {
+        _settings.PetZoom = zoom;
+        _settings.Save();
+        LoadPet(userAsked: false); // a larger size may need the frames decoded again
+        RefreshPet();
+    }
+
+    private void OpenPetFolder()
+    {
+        try
+        {
+            PetCatalog.EnsureFolder();
+            Process.Start("explorer.exe", $"\"{PetCatalog.Folder}\"")?.Dispose();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception)
+        {
+            MessageBox.Show($"无法打开宠物文件夹：{e.Message}", AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    /// <summary>The highest display scale among the monitors, so a pet looks sharp on any of them.</summary>
+    private static float MaxMonitorScale()
+    {
+        float max = 1f;
+        foreach (Screen screen in Screen.AllScreens)
+        {
+            Rectangle bounds = screen.Bounds;
+            var center = new NativeMethods.POINT { X = bounds.X + bounds.Width / 2, Y = bounds.Y + bounds.Height / 2 };
+            IntPtr monitor = NativeMethods.MonitorFromPoint(center, NativeMethods.MONITOR_DEFAULTTONEAREST);
+            if (NativeMethods.GetDpiForMonitor(monitor, 0, out uint dpi, out _) == 0)
+                max = Math.Max(max, dpi / 96f);
+        }
+        return max;
     }
 
     private void HidePet()
@@ -406,25 +572,7 @@ internal sealed partial class TrayApp : ApplicationContext
         }
         _menu.Items.Add(range);
 
-        _menu.Items.Add(new ToolStripMenuItem("显示桌面宠物", null, (_, _) =>
-        {
-            _settings.ShowPet = !_settings.ShowPet;
-            _settings.Save();
-            RefreshOverlays();
-        })
-        {
-            Checked = _settings.ShowPet,
-        });
-        if (_settings.ShowPet && _settings.PetX is not null)
-        {
-            _menu.Items.Add(new ToolStripMenuItem("宠物回到右下角", null, (_, _) =>
-            {
-                _settings.PetX = null;
-                _settings.PetY = null;
-                _settings.Save();
-                RefreshOverlays();
-            }));
-        }
+        _menu.Items.Add(BuildPetMenu());
         _menu.Items.Add(new ToolStripMenuItem("启动时自动开启", null, (_, _) =>
         {
             _settings.EnableOnStart = !_settings.EnableOnStart;
@@ -438,6 +586,44 @@ internal sealed partial class TrayApp : ApplicationContext
         _menu.Items.Add(new ToolStripSeparator());
         _menu.Items.Add(new ToolStripMenuItem("退出", null, (_, _) => Exit()));
     }
+
+    /// <summary>Which pet to show (read from the pets folder every time the menu opens), its size and position.</summary>
+    private ToolStripMenuItem BuildPetMenu()
+    {
+        var menu = new ToolStripMenuItem("桌面宠物");
+        string current = WantedPet;
+        menu.DropDownItems.Add(new ToolStripMenuItem("不显示", null, (_, _) => SetPet(null)) { Checked = !_settings.ShowPet });
+        foreach (PetChoice choice in PetCatalog.BuiltIn)
+            menu.DropDownItems.Add(PetItem(choice, current));
+        List<PetChoice> custom = PetCatalog.Custom();
+        if (custom.Count > 0)
+        {
+            menu.DropDownItems.Add(new ToolStripSeparator());
+            foreach (PetChoice choice in custom)
+                menu.DropDownItems.Add(PetItem(choice, current));
+        }
+        menu.DropDownItems.Add(new ToolStripSeparator());
+
+        var size = new ToolStripMenuItem("大小") { Enabled = _settings.ShowPet };
+        foreach ((string label, float zoom) in new[] { ("小", 0.75f), ("中", 1f), ("大", 1.5f) })
+            size.DropDownItems.Add(new ToolStripMenuItem(label, null, (_, _) => SetPetZoom(zoom)) { Checked = Math.Abs(PetZoom - zoom) < 0.01f });
+        menu.DropDownItems.Add(size);
+        if (_settings.ShowPet && _settings.PetX is not null)
+        {
+            menu.DropDownItems.Add(new ToolStripMenuItem("回到右下角", null, (_, _) =>
+            {
+                _settings.PetX = null;
+                _settings.PetY = null;
+                _settings.Save();
+                RefreshPet();
+            }));
+        }
+        menu.DropDownItems.Add(new ToolStripMenuItem("打开宠物文件夹…", null, (_, _) => OpenPetFolder()));
+        return menu;
+    }
+
+    private ToolStripMenuItem PetItem(PetChoice choice, string current) =>
+        new(choice.Label, null, (_, _) => SetPet(choice.Id)) { Checked = _settings.ShowPet && choice.Id == current };
 
     private void ToggleMonitor(string device)
     {

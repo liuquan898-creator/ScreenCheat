@@ -44,9 +44,28 @@ internal sealed class OverlayManager : IDisposable
 
     /// <summary>
     /// Another window of ours (the pet) to keep above other apps' topmost windows,
-    /// just below the overlays. Zero for none.
+    /// just below the overlays. Zero for none. Setting it while the overlays are up
+    /// raises them at once: a pet shown just now sits above them, and capture tools
+    /// would see it.
     /// </summary>
-    public IntPtr Companion { get; set; }
+    public IntPtr Companion
+    {
+        get => _companion;
+        set
+        {
+            _companion = value;
+            if (value != IntPtr.Zero && Active)
+                Raise();
+        }
+    }
+
+    private IntPtr _companion;
+
+    /// <summary>
+    /// The overlay lowest in the z-order (zero when off), for showing a window of ours straight
+    /// below all of them. Overlays are always raised in list order, so the first one is lowest.
+    /// </summary>
+    public IntPtr Lowest => _overlays.Count > 0 ? _overlays[0].Handle : IntPtr.Zero;
 
     /// <summary>Replaces the current overlays with one per area. Throws if the system refuses.</summary>
     public void Show(IReadOnlyList<Rectangle> areas, bool useAffinity)
@@ -131,10 +150,12 @@ internal sealed class OverlayManager : IDisposable
     {
         _deferredRaise.Stop();
         _lastRaise = Environment.TickCount64;
-        if (Companion != IntPtr.Zero)
-            SetWindowPos(Companion, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         foreach (OverlayWindow overlay in _overlays)
             overlay.BringToTop();
+        // Then the pet straight below the overlays. Raising it to the top first and the overlays
+        // over it afterwards would leave it above them for a moment, where capture tools see it.
+        if (Companion != IntPtr.Zero && Lowest != IntPtr.Zero)
+            SetWindowPos(Companion, Lowest, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 
         // Whatever is still above us right after raising lives in a band we cannot reach.
         _unbeatable.UnionWith(FindWindowsAbove());
