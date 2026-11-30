@@ -337,6 +337,61 @@ internal static class NativeMethods
     public const int CS_DBLCLKS = 0x0008;
     public const int WM_GETDLGCODE = 0x0087;
     public const int DLGC_WANTALLKEYS = 0x0004;
+    public const int DLGC_WANTCHARS = 0x0080;
+    public const int WM_CHAR = 0x0102;
+    public const int HALFTONE = 4;
+
+    [DllImport("gdi32.dll")]
+    public static extern int SetStretchBltMode(IntPtr hdc, int mode);
+
+    [DllImport("gdi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SetBrushOrgEx(IntPtr hdc, int x, int y, IntPtr previous);
+
+    [DllImport("gdi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool StretchBlt(IntPtr hdcDst, int xDst, int yDst, int wDst, int hDst,
+        IntPtr hdcSrc, int xSrc, int ySrc, int wSrc, int hSrc, int rop);
+
+    // ---- Screenshot: text input through the IME ----
+
+    public const uint CFS_POINT = 0x0002;
+    public const uint CFS_CANDIDATEPOS = 0x0040;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct COMPOSITIONFORM
+    {
+        public uint dwStyle;
+        public POINT ptCurrentPos;
+        public RECT rcArea;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct CANDIDATEFORM
+    {
+        public uint dwIndex;
+        public uint dwStyle;
+        public POINT ptCurrentPos;
+        public RECT rcArea;
+    }
+
+    [DllImport("imm32.dll")]
+    public static extern IntPtr ImmGetContext(IntPtr hWnd);
+
+    [DllImport("imm32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool ImmReleaseContext(IntPtr hWnd, IntPtr himc);
+
+    [DllImport("imm32.dll")]
+    public static extern IntPtr ImmAssociateContext(IntPtr hWnd, IntPtr himc);
+
+    [DllImport("imm32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool ImmSetCompositionWindow(IntPtr himc, ref COMPOSITIONFORM form);
+
+    [DllImport("imm32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool ImmSetCandidateWindow(IntPtr himc, ref CANDIDATEFORM form);
     public const int WM_LBUTTONDBLCLK = 0x0203;
     public const int WM_RBUTTONDOWN = 0x0204;
     public const int WM_SETCURSOR = 0x0020;

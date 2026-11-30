@@ -8,8 +8,8 @@ namespace ScreenCheat;
 /// <summary>
 /// The screenshot UI: one window over the whole virtual screen showing the frozen snapshot. Hover
 /// highlights the window under the cursor and a click selects it; dragging selects an area. The
-/// selection can then be moved, resized, copied (完成 / Enter / double-click / Ctrl+C) or saved
-/// (保存 / Ctrl+S). Esc or a right-click with nothing selected leaves.
+/// selection can then be moved, resized, marked up (box, arrow, text, mosaic), copied
+/// (完成 / Enter / double-click / Ctrl+C) or saved (保存 / Ctrl+S). Esc leaves.
 /// </summary>
 /// <remarks>
 /// While protection is on the window carries the same capture mark as the overlays, so recorders
@@ -18,12 +18,45 @@ namespace ScreenCheat;
 /// </remarks>
 internal sealed class SnipWindow : NativeWindow, IDisposable
 {
-    private enum Drag { None, Pending, Select, Move, Resize, Button }
+    private enum Drag { None, Pending, Select, Move, Resize, Button, Draw }
 
     private enum Command { Cancel, Save, Copy }
 
+    private enum ItemKind { Tool, Undo, Cancel, Save, Copy, Size, Color, Separator }
+
+    private readonly record struct Item(ItemKind Kind, int Value, Rectangle Bounds);
+
     private static readonly Color Accent = Color.FromArgb(38, 132, 255);
-    private static readonly (string Text, Command Command)[] Buttons = [("取消", Command.Cancel), ("保存", Command.Save), ("完成", Command.Copy)];
+    private static readonly Color IconColor = Color.FromArgb(55, 55, 55);
+    private static readonly Color DisabledColor = Color.FromArgb(190, 190, 190);
+    private static readonly Color HotBackground = Color.FromArgb(232, 240, 254);
+    private static readonly Color ActiveBackground = Color.FromArgb(214, 230, 255);
+    private static readonly Color[] Palette =
+    [
+        Color.FromArgb(245, 63, 63), Color.FromArgb(255, 193, 7), Color.FromArgb(7, 193, 96),
+        Color.FromArgb(38, 132, 255), Color.FromArgb(30, 30, 30), Color.White,
+    ];
+
+    // Base sizes at 100% scaling, small / medium / large.
+    private static readonly Dictionary<MarkTool, float[]> SizeSteps = new()
+    {
+        [MarkTool.Rectangle] = [2, 4, 6],
+        [MarkTool.Arrow] = [2, 4, 6],
+        [MarkTool.Text] = [16, 22, 30],
+        [MarkTool.Mosaic] = [16, 28, 44],
+    };
+
+    // Last choices, kept for the rest of this run.
+    private static readonly Dictionary<MarkTool, int> SizeChoice = new()
+    {
+        [MarkTool.Rectangle] = 0, [MarkTool.Arrow] = 0, [MarkTool.Text] = 1, [MarkTool.Mosaic] = 1,
+    };
+
+    private static readonly Dictionary<MarkTool, int> ColorChoice = new()
+    {
+        [MarkTool.Rectangle] = 0, [MarkTool.Arrow] = 0, [MarkTool.Text] = 0, [MarkTool.Mosaic] = 0,
+    };
+
     private const byte DimAlpha = 110;
     private const int DragThreshold = 3;
 
@@ -38,7 +71,11 @@ internal sealed class SnipWindow : NativeWindow, IDisposable
     private readonly Func<IWin32Window, Bitmap, bool> _save;
     private readonly Action<Bitmap> _copy;
     private readonly DibBitmap _black = new(new Size(1, 1));
+    private readonly MarkPainter _painter;
+    private readonly List<Mark> _marks = [];
+    private readonly List<Item> _items = [];
     private DibBitmap? _back;
+    private IntPtr _imeContext;
 
     private Rectangle _sel;          // highlighted area: hovered window, area being dragged, or the selection
     private bool _selected;          // _sel is a fixed selection (handles and toolbar shown)
@@ -46,9 +83,12 @@ internal sealed class SnipWindow : NativeWindow, IDisposable
     private Point _down;
     private Rectangle _selAtDown;
     private int _handle;             // 0..7 clockwise from top-left, while resizing
-    private int _hotButton = -1, _pressedButton = -1;
+    private int _hotItem = -1, _pressedItem = -1;
     private float _scale = 1f;
-    private Rectangle _label, _toolbar;
+    private Rectangle _label, _toolbar, _options;
+    private MarkTool _tool;
+    private Mark? _drawing;          // box, arrow or mosaic stroke being dragged
+    private Mark? _editing;          // text being typed
     private bool _finished;
 
     /// <param name="save">Shows a save dialog owned by the given window; true if the picture was saved.</param>
@@ -57,6 +97,7 @@ internal sealed class SnipWindow : NativeWindow, IDisposable
         _shot = shot;
         _save = save;
         _copy = copy;
+        _painter = new MarkPainter(shot.Image);
         _client = new Rectangle(Point.Empty, shot.Bounds.Size);
         _windows = shot.Windows.Select(ToClient).Select(r => Rectangle.Intersect(r, _client)).Where(r => !r.IsEmpty).ToList();
         _monitors = Screen.AllScreens.Select(s => ToClient(s.Bounds)).ToList();
@@ -85,6 +126,9 @@ internal sealed class SnipWindow : NativeWindow, IDisposable
             DestroyHandle();
             throw new Win32Exception();
         }
+        // No input method until a text mark is being typed: otherwise a Chinese IME would swallow
+        // the keys (Esc, Enter) and pop up its composition window.
+        _imeContext = ImmAssociateContext(Handle, IntPtr.Zero);
 
         UpdateHover(ToClient(Cursor.Position));
         ShowWindow(Handle, SW_SHOW);
@@ -94,7 +138,11 @@ internal sealed class SnipWindow : NativeWindow, IDisposable
     public void Dispose()
     {
         if (Handle != IntPtr.Zero)
+        {
+            ImmAssociateContext(Handle, _imeContext);
             DestroyHandle();
+        }
+        _painter.Dispose();
         _back?.Dispose();
         _black.Dispose();
     }
@@ -153,11 +201,14 @@ internal sealed class SnipWindow : NativeWindow, IDisposable
             case WM_GETDLGCODE:
                 // The WinForms message loop runs IsDialogMessage on windows that are not WinForms
                 // controls, which would turn Esc / Enter into dialog commands and never deliver them.
-                m.Result = DLGC_WANTALLKEYS;
+                m.Result = DLGC_WANTALLKEYS | DLGC_WANTCHARS;
                 return;
             case WM_KEYDOWN:
             case WM_SYSKEYDOWN:
                 OnKey((Keys)(int)m.WParam);
+                return;
+            case WM_CHAR:
+                OnChar((char)(int)m.WParam);
                 return;
         }
         base.WndProc(ref m);
@@ -169,12 +220,12 @@ internal sealed class SnipWindow : NativeWindow, IDisposable
     {
         if (_finished)
             return;
-        SetCapture(Handle);
         _down = p;
-        if (_selected && ButtonAt(p) is int button and >= 0)
+        int item = ItemAt(p);
+        if (item >= 0)
         {
-            _drag = Drag.Button;
-            _pressedButton = button;
+            Capture(Drag.Button);
+            _pressedItem = item;
             return;
         }
         if (_selected)
@@ -182,20 +233,35 @@ internal sealed class SnipWindow : NativeWindow, IDisposable
             int handle = HandleAt(p);
             if (handle >= 0)
             {
-                _drag = Drag.Resize;
+                CommitText();
+                Capture(Drag.Resize);
                 _handle = handle;
                 _selAtDown = _sel;
                 return;
             }
+            if (_tool != MarkTool.None)
+            {
+                if (_sel.Contains(p))
+                    StartMark(p);
+                return; // outside the selection a drawing tool does nothing
+            }
             if (_sel.Contains(p))
             {
-                _drag = Drag.Move;
+                Capture(Drag.Move);
                 _selAtDown = _sel;
                 Change(() => { }); // hide the toolbar while moving
                 return;
             }
+            if (_marks.Count > 0)
+                return; // keep the marked-up selection; a right-click starts over
         }
-        _drag = Drag.Pending; // becomes a new selection once the mouse really moves
+        Capture(Drag.Pending); // becomes a new selection once the mouse really moves
+    }
+
+    private void Capture(Drag drag)
+    {
+        SetCapture(Handle);
+        _drag = drag;
     }
 
     private void OnMouseMove(Point p)
@@ -204,7 +270,7 @@ internal sealed class SnipWindow : NativeWindow, IDisposable
         {
             case Drag.None:
                 if (_selected)
-                    SetHotButton(ButtonAt(p));
+                    SetHotItem(ItemAt(p));
                 else
                     UpdateHover(p);
                 break;
@@ -230,7 +296,10 @@ internal sealed class SnipWindow : NativeWindow, IDisposable
                 Change(() => _sel = Resize(_selAtDown, _handle, p));
                 break;
             case Drag.Button:
-                SetHotButton(ButtonAt(p) == _pressedButton ? _pressedButton : -1);
+                SetHotItem(ItemAt(p) == _pressedItem ? _pressedItem : -1);
+                break;
+            case Drag.Draw:
+                ContinueMark(p);
                 break;
         }
     }
@@ -268,10 +337,13 @@ internal sealed class SnipWindow : NativeWindow, IDisposable
                 Change(() => { }); // bring the toolbar back
                 break;
             case Drag.Button:
-                int pressed = _pressedButton;
-                _pressedButton = -1;
-                if (pressButtons && ButtonAt(p) == pressed)
-                    Execute(Buttons[pressed].Command);
+                int pressed = _pressedItem;
+                _pressedItem = -1;
+                if (pressButtons && ItemAt(p) == pressed)
+                    Press(_items[pressed]);
+                break;
+            case Drag.Draw:
+                FinishMark();
                 break;
         }
     }
@@ -279,7 +351,7 @@ internal sealed class SnipWindow : NativeWindow, IDisposable
     private void OnDoubleClick(Point p)
     {
         // The first click of the pair already selected the window under the cursor.
-        if (_selected && _sel.Contains(p) && ButtonAt(p) < 0)
+        if (_tool == MarkTool.None && _selected && _sel.Contains(p) && ItemAt(p) < 0 && HandleAt(p) < 0)
             Execute(Command.Copy);
         else
             OnMouseDown(p);
@@ -289,9 +361,22 @@ internal sealed class SnipWindow : NativeWindow, IDisposable
     {
         if (_drag != Drag.None)
             return;
-        if (_selected)
+        if (_editing is not null)
         {
-            Change(() => _selected = false);
+            CommitText();
+        }
+        else if (_tool != MarkTool.None)
+        {
+            Change(() => _tool = MarkTool.None);
+        }
+        else if (_selected)
+        {
+            // Start over: no selection, no marks.
+            Change(() =>
+            {
+                _selected = false;
+                _marks.Clear();
+            });
             UpdateHover(ToClient(Cursor.Position));
         }
         else
@@ -303,6 +388,27 @@ internal sealed class SnipWindow : NativeWindow, IDisposable
     private void OnKey(Keys key)
     {
         bool ctrl = (Control.ModifierKeys & Keys.Control) != 0;
+        if (_editing is not null)
+        {
+            // Typing goes through WM_CHAR; only these keys mean something else while typing.
+            switch (key)
+            {
+                case Keys.Escape:
+                    CommitText();
+                    break;
+                case Keys.Z when ctrl:
+                    CancelText();
+                    break;
+                case Keys.C when ctrl:
+                    Execute(Command.Copy);
+                    break;
+                case Keys.S when ctrl:
+                    Execute(Command.Save);
+                    break;
+            }
+            return;
+        }
+
         switch (key)
         {
             case Keys.Escape:
@@ -315,6 +421,9 @@ internal sealed class SnipWindow : NativeWindow, IDisposable
             case Keys.S when ctrl && _selected:
                 Execute(Command.Save);
                 break;
+            case Keys.Z when ctrl:
+                Undo();
+                break;
             case Keys.Left or Keys.Right or Keys.Up or Keys.Down when _selected && _drag == Drag.None:
                 int dx = key == Keys.Left ? -1 : key == Keys.Right ? 1 : 0;
                 int dy = key == Keys.Up ? -1 : key == Keys.Down ? 1 : 0;
@@ -323,10 +432,77 @@ internal sealed class SnipWindow : NativeWindow, IDisposable
         }
     }
 
+    private void OnChar(char c)
+    {
+        if (_editing is null)
+            return;
+        Rectangle before = _painter.Bounds(_editing);
+        string text = _editing.Text;
+        if (c == '\b')
+        {
+            if (text.Length == 0)
+                return;
+            int cut = text.Length >= 2 && char.IsLowSurrogate(text[^1]) && char.IsHighSurrogate(text[^2]) ? 2 : 1;
+            _editing.Text = text[..^cut];
+        }
+        else if (c == '\r')
+        {
+            _editing.Text = text + "\n";
+        }
+        else if (c >= ' ')
+        {
+            _editing.Text = text + c;
+        }
+        else
+        {
+            return; // Ctrl+letter and other control characters
+        }
+        Invalidate(Rectangle.Union(before, _painter.Bounds(_editing)));
+        PlaceImeWindow();
+    }
+
+    /// <summary>A toolbar or options-bar button was clicked.</summary>
+    private void Press(Item item)
+    {
+        if (!IsEnabled(item))
+            return;
+        switch (item.Kind)
+        {
+            case ItemKind.Tool:
+                CommitText();
+                var tool = (MarkTool)item.Value;
+                Change(() => _tool = _tool == tool ? MarkTool.None : tool);
+                break;
+            case ItemKind.Undo:
+                Undo();
+                break;
+            case ItemKind.Size:
+                SizeChoice[_tool] = item.Value;
+                RestyleEditingText();
+                Change(() => { });
+                break;
+            case ItemKind.Color:
+                ColorChoice[_tool] = item.Value;
+                RestyleEditingText();
+                Change(() => { });
+                break;
+            case ItemKind.Cancel:
+                Execute(Command.Cancel);
+                break;
+            case ItemKind.Save:
+                Execute(Command.Save);
+                break;
+            case ItemKind.Copy:
+                Execute(Command.Copy);
+                break;
+        }
+    }
+
     private void Execute(Command command)
     {
         if (_finished)
             return;
+        CommitText();
         switch (command)
         {
             case Command.Copy:
@@ -358,13 +534,149 @@ internal sealed class SnipWindow : NativeWindow, IDisposable
         Finished?.Invoke();
     }
 
+    /// <summary>The selected area with its marks, as the user sees it.</summary>
     private Bitmap Crop()
     {
         var picture = new Bitmap(_sel.Width, _sel.Height, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
         using Graphics g = Graphics.FromImage(picture);
         g.CompositingMode = CompositingMode.SourceCopy;
         g.DrawImage(_shot.Image.Bitmap, new Rectangle(Point.Empty, _sel.Size), _sel, GraphicsUnit.Pixel);
+        g.CompositingMode = CompositingMode.SourceOver;
+        g.TranslateTransform(-_sel.X, -_sel.Y);
+        foreach (Mark mark in _marks)
+            _painter.Draw(g, mark);
         return picture;
+    }
+
+    // ---- Marks ----
+
+    private Color CurrentColor => Palette[ColorChoice[_tool]];
+
+    private float CurrentSize => SizeSteps[_tool][SizeChoice[_tool]] * _scale;
+
+    private void StartMark(Point p)
+    {
+        if (_tool == MarkTool.Text)
+        {
+            if (_editing is not null && _painter.Bounds(_editing).Contains(p))
+                return; // a click on the text being typed keeps typing
+            CommitText();
+            float size = CurrentSize;
+            var origin = new Point(p.X, p.Y - (int)Math.Round(_painter.LineHeight(size) / 2));
+            _editing = new Mark(MarkTool.Text, CurrentColor, size, origin);
+            ImmAssociateContext(Handle, _imeContext);
+            PlaceImeWindow();
+            Invalidate(_painter.Bounds(_editing));
+            Change(() => { }); // undo becomes available
+            return;
+        }
+
+        if (_tool == MarkTool.Mosaic)
+            _painter.PreparePixelation();
+        Capture(Drag.Draw);
+        _drawing = new Mark(_tool, CurrentColor, CurrentSize, p);
+        Invalidate(_painter.Bounds(_drawing));
+    }
+
+    private void ContinueMark(Point p)
+    {
+        if (_drawing is null)
+            return;
+        var q = new Point(Math.Clamp(p.X, _sel.Left, _sel.Right - 1), Math.Clamp(p.Y, _sel.Top, _sel.Bottom - 1));
+        if (_drawing.Tool == MarkTool.Mosaic)
+        {
+            Point last = _drawing.Points[^1];
+            if (Math.Abs(q.X - last.X) + Math.Abs(q.Y - last.Y) < 2)
+                return;
+            _drawing.Points.Add(q);
+            Invalidate(MarkPainter.MosaicBounds([last, q], _drawing.Size));
+            return;
+        }
+        Rectangle before = _painter.Bounds(_drawing);
+        _drawing.Points[1] = q;
+        Invalidate(Rectangle.Union(before, _painter.Bounds(_drawing)));
+    }
+
+    private void FinishMark()
+    {
+        Mark? mark = _drawing;
+        _drawing = null;
+        if (mark is null)
+            return;
+        bool drawn = mark.Tool == MarkTool.Mosaic
+            || Math.Abs(mark.Points[1].X - mark.Points[0].X) + Math.Abs(mark.Points[1].Y - mark.Points[0].Y) >= 3;
+        if (drawn)
+            _marks.Add(mark);
+        Invalidate(_painter.Bounds(mark));
+        Change(() => { }); // undo state
+    }
+
+    /// <summary>Keeps the text being typed, unless it is empty.</summary>
+    private void CommitText()
+    {
+        Mark? text = _editing;
+        if (text is null)
+            return;
+        _editing = null;
+        ImmAssociateContext(Handle, IntPtr.Zero);
+        if (text.Text.Trim().Length > 0)
+            _marks.Add(text);
+        Invalidate(_painter.Bounds(text)); // drop the caret and the dashed box
+        Change(() => { });
+    }
+
+    private void CancelText()
+    {
+        Mark? text = _editing;
+        if (text is null)
+            return;
+        _editing = null;
+        ImmAssociateContext(Handle, IntPtr.Zero);
+        Invalidate(_painter.Bounds(text));
+        Change(() => { });
+    }
+
+    private void Undo()
+    {
+        if (_editing is not null)
+        {
+            CancelText();
+            return;
+        }
+        if (_marks.Count == 0)
+            return;
+        Mark last = _marks[^1];
+        _marks.RemoveAt(_marks.Count - 1);
+        Invalidate(_painter.Bounds(last));
+        Change(() => { });
+    }
+
+    /// <summary>A size or colour picked while typing applies to the text being typed.</summary>
+    private void RestyleEditingText()
+    {
+        if (_editing is null || _tool != MarkTool.Text)
+            return;
+        Rectangle before = _painter.Bounds(_editing);
+        _editing.Color = CurrentColor;
+        _editing.Size = CurrentSize;
+        Invalidate(Rectangle.Union(before, _painter.Bounds(_editing)));
+        PlaceImeWindow();
+    }
+
+    /// <summary>Puts the IME's composition and candidate windows at the caret.</summary>
+    private void PlaceImeWindow()
+    {
+        if (_editing is null)
+            return;
+        Point caret = _painter.Caret(_editing, out int height);
+        IntPtr himc = ImmGetContext(Handle);
+        if (himc == IntPtr.Zero)
+            return;
+        var composition = new COMPOSITIONFORM { dwStyle = CFS_POINT, ptCurrentPos = new POINT { X = caret.X, Y = caret.Y } };
+        ImmSetCompositionWindow(himc, ref composition);
+        var candidate = new CANDIDATEFORM { dwStyle = CFS_CANDIDATEPOS, ptCurrentPos = new POINT { X = caret.X, Y = caret.Y + height } };
+        ImmSetCandidateWindow(himc, ref candidate);
+        ImmReleaseContext(Handle, himc);
     }
 
     // ---- State helpers ----
@@ -378,12 +690,12 @@ internal sealed class SnipWindow : NativeWindow, IDisposable
             Change(() => _sel = target);
     }
 
-    private void SetHotButton(int button)
+    private void SetHotItem(int item)
     {
-        if (button == _hotButton)
+        if (item == _hotItem)
             return;
-        _hotButton = button;
-        Invalidate(_toolbar);
+        _hotItem = item;
+        Invalidate(Rectangle.Union(_toolbar, _options));
     }
 
     /// <summary>Applies a change to the selection state and repaints what it touched.</summary>
@@ -420,7 +732,9 @@ internal sealed class SnipWindow : NativeWindow, IDisposable
 
     // ---- Layout and hit testing ----
 
-    private int HandleSize => Math.Max(5, (int)Math.Round(7 * _scale));
+    private int Px(float logical) => (int)Math.Round(logical * _scale);
+
+    private int HandleSize => Math.Max(5, Px(7));
 
     private Point[] HandleCenters()
     {
@@ -450,56 +764,57 @@ internal sealed class SnipWindow : NativeWindow, IDisposable
         return -1;
     }
 
-    private int ButtonAt(Point p)
+    private int ItemAt(Point p)
     {
-        if (!ToolbarVisible || !_toolbar.Contains(p))
+        if (!ToolbarVisible || !(_toolbar.Contains(p) || _options.Contains(p)))
             return -1;
-        for (int i = 0; i < Buttons.Length; i++)
+        for (int i = 0; i < _items.Count; i++)
         {
-            if (ButtonRect(i).Contains(p))
+            if (_items[i].Kind != ItemKind.Separator && _items[i].Bounds.Contains(p))
                 return i;
         }
         return -1;
     }
 
+    private bool IsEnabled(Item item) => item.Kind != ItemKind.Undo || _marks.Count > 0 || _editing is not null;
+
     private Cursor CursorAt(Point p)
     {
         if (_drag == Drag.Move)
             return Cursors.SizeAll;
+        if (_drag == Drag.Draw)
+            return Cursors.Cross;
         int handle = _drag == Drag.Resize ? _handle : _drag == Drag.None ? HandleAt(p) : -1;
         if (handle >= 0)
             return handle switch { 0 or 4 => Cursors.SizeNWSE, 2 or 6 => Cursors.SizeNESW, 1 or 5 => Cursors.SizeNS, _ => Cursors.SizeWE };
-        if (_drag == Drag.None && ButtonAt(p) >= 0)
+        if (_drag == Drag.None && ItemAt(p) >= 0)
             return Cursors.Hand;
+        if (_selected && _sel.Contains(p) && _tool != MarkTool.None)
+            return _tool == MarkTool.Text ? Cursors.IBeam : Cursors.Cross;
         if (_drag == Drag.None && _selected && _sel.Contains(p))
             return Cursors.SizeAll;
         return Cursors.Cross;
     }
 
-    private bool ToolbarVisible => _selected && _drag is Drag.None or Drag.Button or Drag.Pending;
+    private bool ToolbarVisible => _selected && _drag is Drag.None or Drag.Button or Drag.Pending or Drag.Draw;
 
-    private Rectangle ButtonRect(int index)
-    {
-        int pad = (int)Math.Round(4 * _scale);
-        int width = (_toolbar.Width - pad * 2) / Buttons.Length;
-        return new Rectangle(_toolbar.X + pad + index * width, _toolbar.Y + pad, width, _toolbar.Height - pad * 2);
-    }
-
-    /// <summary>Positions the size label and the toolbar for the current selection, on the monitor they land on.</summary>
+    /// <summary>Positions the size label, the toolbar and the tool options for the current selection.</summary>
     private void Layout()
     {
-        _label = _toolbar = Rectangle.Empty;
+        _label = _toolbar = _options = Rectangle.Empty;
+        _items.Clear();
+        _hotItem = -1;
         if (_sel.IsEmpty)
             return;
 
         Rectangle monitor = _monitors.FirstOrDefault(m => m.Contains(new Point(_sel.Right - 1, _sel.Bottom - 1)), _client);
         _scale = DpiScaleAt(new Point(_sel.Right - 1 + _shot.Bounds.X, _sel.Bottom - 1 + _shot.Bounds.Y));
-        int gap = (int)Math.Round(6 * _scale);
+        int gap = Px(6);
 
         Size labelSize;
-        using (Font font = LabelFont())
+        using (Font font = UiFont(12f))
             labelSize = TextRenderer.MeasureText(LabelText, font, Size.Empty, TextFormatFlags.NoPadding);
-        labelSize = new Size(labelSize.Width + (int)(10 * _scale), labelSize.Height + (int)(6 * _scale));
+        labelSize = new Size(labelSize.Width + Px(10), labelSize.Height + Px(6));
         Rectangle labelMonitor = _monitors.FirstOrDefault(m => m.Contains(_sel.Location), _client);
         int labelY = _sel.Top - labelSize.Height - gap / 2;
         if (labelY < labelMonitor.Top)
@@ -508,14 +823,64 @@ internal sealed class SnipWindow : NativeWindow, IDisposable
 
         if (!ToolbarVisible)
             return;
-        var size = new Size((int)Math.Round(64 * _scale) * Buttons.Length + (int)Math.Round(8 * _scale), (int)Math.Round(40 * _scale));
+
+        // Toolbar: tools | undo | 取消 保存 完成
+        var spec = new List<(ItemKind Kind, int Value, int Width)>
+        {
+            (ItemKind.Tool, (int)MarkTool.Rectangle, Px(36)),
+            (ItemKind.Tool, (int)MarkTool.Arrow, Px(36)),
+            (ItemKind.Tool, (int)MarkTool.Text, Px(36)),
+            (ItemKind.Tool, (int)MarkTool.Mosaic, Px(36)),
+            (ItemKind.Separator, 0, Px(9)),
+            (ItemKind.Undo, 0, Px(36)),
+            (ItemKind.Separator, 0, Px(9)),
+            (ItemKind.Cancel, 0, Px(54)),
+            (ItemKind.Save, 0, Px(54)),
+            (ItemKind.Copy, 0, Px(54)),
+        };
+        int pad = Px(4), height = Px(40);
+        var size = new Size(spec.Sum(s => s.Width) + pad * 2, height);
         int y = _sel.Bottom + gap;
-        if (y + size.Height > monitor.Bottom)
+        bool below = y + size.Height <= monitor.Bottom;
+        if (!below)
             y = _sel.Top - gap - size.Height; // no room below: above the selection
         if (y < monitor.Top)
             y = _sel.Bottom - gap - size.Height; // no room either way: inside, bottom-right
         int x = Math.Clamp(_sel.Right - size.Width, monitor.Left, Math.Max(monitor.Left, monitor.Right - size.Width));
         _toolbar = new Rectangle(new Point(x, y), size);
+        AddItems(spec, _toolbar, pad);
+
+        if (_tool == MarkTool.None)
+            return;
+
+        // Options for the current tool: three sizes, then colours (mosaic has none).
+        var options = new List<(ItemKind Kind, int Value, int Width)>
+        {
+            (ItemKind.Size, 0, Px(30)), (ItemKind.Size, 1, Px(30)), (ItemKind.Size, 2, Px(30)),
+        };
+        if (_tool != MarkTool.Mosaic)
+        {
+            options.Add((ItemKind.Separator, 0, Px(9)));
+            for (int i = 0; i < Palette.Length; i++)
+                options.Add((ItemKind.Color, i, Px(26)));
+        }
+        var optionsSize = new Size(options.Sum(s => s.Width) + pad * 2, Px(36));
+        int oy = below ? _toolbar.Bottom + Px(4) : _toolbar.Top - Px(4) - optionsSize.Height;
+        if (oy + optionsSize.Height > monitor.Bottom || oy < monitor.Top)
+            oy = _toolbar.Top - Px(4) - optionsSize.Height;
+        int ox = Math.Clamp(_toolbar.Left, monitor.Left, Math.Max(monitor.Left, monitor.Right - optionsSize.Width));
+        _options = new Rectangle(new Point(ox, oy), optionsSize);
+        AddItems(options, _options, pad);
+    }
+
+    private void AddItems(List<(ItemKind Kind, int Value, int Width)> spec, Rectangle bar, int pad)
+    {
+        int x = bar.Left + pad;
+        foreach (var (kind, value, width) in spec)
+        {
+            _items.Add(new Item(kind, value, new Rectangle(x, bar.Top + pad, width, bar.Height - pad * 2)));
+            x += width;
+        }
     }
 
     private Rectangle DecorationBounds()
@@ -528,12 +893,15 @@ internal sealed class SnipWindow : NativeWindow, IDisposable
             bounds = Rectangle.Union(bounds, _label);
         if (!_toolbar.IsEmpty)
             bounds = Rectangle.Union(bounds, Rectangle.Inflate(_toolbar, 2, 2));
+        if (!_options.IsEmpty)
+            bounds = Rectangle.Union(bounds, Rectangle.Inflate(_options, 2, 2));
         return bounds;
     }
 
     private string LabelText => $"{_sel.Width} × {_sel.Height}";
 
-    private Font LabelFont() => new("Microsoft YaHei UI", 12f * _scale, GraphicsUnit.Pixel);
+    private Font UiFont(float logicalPixels, FontStyle style = FontStyle.Regular) =>
+        new("Microsoft YaHei UI", logicalPixels * _scale, style, GraphicsUnit.Pixel);
 
     private static float DpiScaleAt(Point screenPoint)
     {
@@ -575,6 +943,7 @@ internal sealed class SnipWindow : NativeWindow, IDisposable
             using (Graphics g = Graphics.FromHdc(_back.Dc))
             {
                 g.TranslateTransform(-area.X, -area.Y);
+                DrawMarks(g);
                 DrawDecorations(g);
             }
             BitBlt(hdc, area.X, area.Y, area.Width, area.Height, _back.Dc, 0, 0, SRCCOPY);
@@ -583,6 +952,31 @@ internal sealed class SnipWindow : NativeWindow, IDisposable
         {
             EndPaint(Handle, ref paint);
         }
+    }
+
+    private void DrawMarks(Graphics g)
+    {
+        if (_marks.Count == 0 && _drawing is null && _editing is null)
+            return;
+        GraphicsState state = g.Save();
+        g.SetClip(_sel);
+        foreach (Mark mark in _marks)
+            _painter.Draw(g, mark);
+        if (_drawing is not null)
+            _painter.Draw(g, _drawing);
+        if (_editing is not null)
+        {
+            _painter.Draw(g, _editing);
+            // Dashed box and caret while typing (not part of the picture).
+            Rectangle box = _painter.Bounds(_editing);
+            using var dash = new Pen(Color.FromArgb(160, 160, 160), 1f) { DashStyle = DashStyle.Dash };
+            g.SmoothingMode = SmoothingMode.None;
+            g.DrawRectangle(dash, box.X, box.Y, box.Width - 1, box.Height - 1);
+            Point caret = _painter.Caret(_editing, out int height);
+            using var caretPen = new Pen(_editing.Color, Math.Max(1f, _scale * 1.5f));
+            g.DrawLine(caretPen, caret.X + 1, caret.Y, caret.X + 1, caret.Y + height);
+        }
+        g.Restore(state);
     }
 
     /// <summary>The parts of <paramref name="area"/> outside <paramref name="hole"/>.</summary>
@@ -606,7 +1000,8 @@ internal sealed class SnipWindow : NativeWindow, IDisposable
             return;
 
         // Border just outside the selection, so it never covers selected pixels.
-        int border = Math.Max(1, (int)Math.Round(2 * _scale));
+        g.SmoothingMode = SmoothingMode.None;
+        int border = Math.Max(1, Px(2));
         using (var accent = new SolidBrush(Accent))
         {
             Rectangle o = Rectangle.Inflate(_sel, border, border);
@@ -629,39 +1024,140 @@ internal sealed class SnipWindow : NativeWindow, IDisposable
 
         g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        using (Font font = LabelFont())
+        using (Font font = UiFont(12f))
         {
             using (GraphicsPath path = RoundedRect(_label, 3 * _scale))
             using (var background = new SolidBrush(Color.FromArgb(215, 30, 30, 30)))
                 g.FillPath(background, path);
-            TextRenderer.DrawText(g, LabelText, font, _label, Color.White,
-                TextCentered);
+            TextRenderer.DrawText(g, LabelText, font, _label, Color.White, TextCentered);
         }
 
         if (!ToolbarVisible || _toolbar.IsEmpty)
             return;
-        using (GraphicsPath path = RoundedRect(_toolbar, 4 * _scale))
-        using (var border2 = new Pen(Color.FromArgb(205, 208, 214), 1f))
+        DrawBar(g, _toolbar);
+        if (!_options.IsEmpty)
+            DrawBar(g, _options);
+
+        using Font buttonFont = UiFont(13f);
+        using Font buttonBold = UiFont(13f, FontStyle.Bold);
+        for (int i = 0; i < _items.Count; i++)
         {
-            g.FillPath(Brushes.White, path);
-            g.DrawPath(border2, path);
-        }
-        using var buttonFont = new Font("Microsoft YaHei UI", 13f * _scale, GraphicsUnit.Pixel);
-        using var buttonBold = new Font("Microsoft YaHei UI", 13f * _scale, FontStyle.Bold, GraphicsUnit.Pixel);
-        using var hot = new SolidBrush(Color.FromArgb(232, 240, 254));
-        for (int i = 0; i < Buttons.Length; i++)
-        {
-            Rectangle r = ButtonRect(i);
-            if (i == _hotButton)
+            Item item = _items[i];
+            Rectangle r = item.Bounds;
+            bool enabled = IsEnabled(item);
+            bool active = item.Kind == ItemKind.Tool && item.Value == (int)_tool;
+            if (item.Kind == ItemKind.Separator)
+            {
+                using var line = new Pen(Color.FromArgb(220, 222, 226), 1f);
+                int cx = r.Left + r.Width / 2;
+                g.DrawLine(line, cx, r.Top + Px(5), cx, r.Bottom - Px(5));
+                continue;
+            }
+            if (active || (i == _hotItem && enabled))
             {
                 using GraphicsPath hotPath = RoundedRect(r, 3 * _scale);
+                using var hot = new SolidBrush(active ? ActiveBackground : HotBackground);
                 g.FillPath(hot, hotPath);
             }
-            bool primary = Buttons[i].Command == Command.Copy;
-            TextRenderer.DrawText(g, Buttons[i].Text, primary ? buttonBold : buttonFont, r,
-                primary ? Accent : Color.FromArgb(40, 40, 40),
-                TextCentered);
+            Color ink = !enabled ? DisabledColor : active ? Accent : IconColor;
+            switch (item.Kind)
+            {
+                case ItemKind.Tool:
+                    DrawToolIcon(g, (MarkTool)item.Value, r, ink);
+                    break;
+                case ItemKind.Undo:
+                    DrawUndoIcon(g, r, ink);
+                    break;
+                case ItemKind.Cancel:
+                    TextRenderer.DrawText(g, "取消", buttonFont, r, IconColor, TextCentered);
+                    break;
+                case ItemKind.Save:
+                    TextRenderer.DrawText(g, "保存", buttonFont, r, IconColor, TextCentered);
+                    break;
+                case ItemKind.Copy:
+                    TextRenderer.DrawText(g, "完成", buttonBold, r, Accent, TextCentered);
+                    break;
+                case ItemKind.Size:
+                {
+                    float diameter = (4 + 3 * item.Value) * _scale;
+                    bool chosen = SizeChoice[_tool] == item.Value;
+                    using var dot = new SolidBrush(chosen ? Accent : Color.FromArgb(140, 140, 140));
+                    g.FillEllipse(dot, r.Left + (r.Width - diameter) / 2, r.Top + (r.Height - diameter) / 2, diameter, diameter);
+                    break;
+                }
+                case ItemKind.Color:
+                {
+                    float side = 16 * _scale;
+                    var swatch = new RectangleF(r.Left + (r.Width - side) / 2, r.Top + (r.Height - side) / 2, side, side);
+                    using var fill = new SolidBrush(Palette[item.Value]);
+                    using var edge = new Pen(Color.FromArgb(200, 200, 200), 1f);
+                    g.FillRectangle(fill, swatch);
+                    g.DrawRectangle(edge, swatch.X, swatch.Y, swatch.Width, swatch.Height);
+                    if (ColorChoice[_tool] == item.Value)
+                    {
+                        using var ring = new Pen(Accent, Math.Max(1.5f, 2 * _scale));
+                        float inset = 3 * _scale;
+                        g.DrawRectangle(ring, swatch.X - inset, swatch.Y - inset, swatch.Width + inset * 2, swatch.Height + inset * 2);
+                    }
+                    break;
+                }
+            }
         }
+    }
+
+    private void DrawBar(Graphics g, Rectangle bar)
+    {
+        using GraphicsPath path = RoundedRect(bar, 4 * _scale);
+        using var edge = new Pen(Color.FromArgb(205, 208, 214), 1f);
+        g.FillPath(Brushes.White, path);
+        g.DrawPath(edge, path);
+    }
+
+    /// <summary>Simple line icons, drawn in a square centred in the button.</summary>
+    private void DrawToolIcon(Graphics g, MarkTool tool, Rectangle r, Color ink)
+    {
+        float s = 18 * _scale;
+        float x = r.Left + (r.Width - s) / 2, y = r.Top + (r.Height - s) / 2;
+        using var pen = new Pen(ink, Math.Max(1.2f, 1.6f * _scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        switch (tool)
+        {
+            case MarkTool.Rectangle:
+                g.DrawRectangle(pen, x + s * 0.08f, y + s * 0.18f, s * 0.84f, s * 0.64f);
+                break;
+            case MarkTool.Arrow:
+                g.DrawLine(pen, x + s * 0.15f, y + s * 0.85f, x + s * 0.85f, y + s * 0.15f);
+                g.DrawLine(pen, x + s * 0.85f, y + s * 0.15f, x + s * 0.45f, y + s * 0.15f);
+                g.DrawLine(pen, x + s * 0.85f, y + s * 0.15f, x + s * 0.85f, y + s * 0.55f);
+                break;
+            case MarkTool.Text:
+                g.DrawLine(pen, x + s * 0.15f, y + s * 0.15f, x + s * 0.85f, y + s * 0.15f);
+                g.DrawLine(pen, x + s * 0.5f, y + s * 0.15f, x + s * 0.5f, y + s * 0.88f);
+                break;
+            case MarkTool.Mosaic:
+                using (var fill = new SolidBrush(ink))
+                {
+                    float cell = s / 3;
+                    for (int row = 0; row < 3; row++)
+                        for (int col = 0; col < 3; col++)
+                            if ((row + col) % 2 == 0)
+                                g.FillRectangle(fill, x + col * cell, y + row * cell, cell, cell);
+                }
+                g.DrawRectangle(pen, x, y, s, s);
+                break;
+        }
+    }
+
+    private void DrawUndoIcon(Graphics g, Rectangle r, Color ink)
+    {
+        float s = 18 * _scale;
+        float x = r.Left + (r.Width - s) / 2, y = r.Top + (r.Height - s) / 2;
+        using var pen = new Pen(ink, Math.Max(1.2f, 1.6f * _scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        // An arc over the top from left to lower right, with the arrowhead on its left end.
+        var arc = new RectangleF(x + s * 0.12f, y + s * 0.2f, s * 0.76f, s * 0.62f);
+        g.DrawArc(pen, arc, 180, 220);
+        float ax = arc.Left, ay = arc.Top + arc.Height / 2, a = s * 0.22f;
+        g.DrawLine(pen, ax, ay, ax - a * 0.7f, ay - a);
+        g.DrawLine(pen, ax, ay, ax + a, ay - a * 0.6f);
     }
 
     private static GraphicsPath RoundedRect(Rectangle r, float radius)
