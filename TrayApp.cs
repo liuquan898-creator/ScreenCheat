@@ -1,10 +1,12 @@
 using System.ComponentModel;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
 
 namespace ScreenCheat;
 
-/// <summary>The tray icon, its menu, the global hotkey and the on/off state.</summary>
+/// <summary>The tray icon, its menu, the global hotkeys, the on/off state and the screenshot tool.</summary>
 internal sealed partial class TrayApp : ApplicationContext
 {
     private const string AppName = "ScreenCheat";
@@ -18,9 +20,15 @@ internal sealed partial class TrayApp : ApplicationContext
     private readonly Icon _iconOn = TrayIcons.Create(active: true);
     private readonly NotifyIcon _tray;
     private readonly SynchronizationContext _ui;
+    private readonly KeyboardHook _snipHook;
     private KeyCombo _hotkey;
+    private KeyCombo _snipHotkey;
     private bool _hotkeyRegistered;
+    private bool _hotkeyDialogOpen;
     private PetWindow? _pet;
+    private bool _capturing;
+    private SnipWindow? _snip;
+    private ScreenSnapshot? _shot;
 
     /// <param name="startEnabled">Turn protection on immediately; null follows the EnableOnStart setting.</param>
     /// <param name="useAffinity">False only in tests that check the overlay is see-through.</param>
@@ -48,6 +56,14 @@ internal sealed partial class TrayApp : ApplicationContext
         _hotkeyRegistered = _hotkeyWindow.Register(_hotkey);
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
 
+        // The screenshot hotkey goes through a keyboard hook, so it can take Alt+Shift+A from
+        // WeCom while protection is on (WeCom's own screenshot would be black) and leave it to
+        // WeCom otherwise.
+        if (!KeyCombo.TryParse(_settings.ScreenshotHotkey, out _snipHotkey))
+            _snipHotkey = KeyCombo.ScreenshotDefault;
+        _snipHook = new KeyboardHook(_ui, _snipHotkey);
+        _snipHook.Pressed += StartScreenshot;
+
         if (startEnabled ?? _settings.EnableOnStart)
             Enable();
         UpdateTray();
@@ -56,7 +72,7 @@ internal sealed partial class TrayApp : ApplicationContext
         if (!_overlays.Active)
         {
             _tray.ShowBalloonTip(4000, AppName, _hotkeyRegistered
-                ? $"已在托盘运行。按 {_hotkey} 或单击托盘图标开关防录屏。"
+                ? $"已在托盘运行。按 {_hotkey} 或单击托盘图标开关防录屏；开启时按 {_snipHotkey} 截图。"
                 : $"已在托盘运行。热键 {_hotkey} 被其他程序占用，请在托盘菜单里修改。", ToolTipIcon.Info);
         }
     }
@@ -66,6 +82,8 @@ internal sealed partial class TrayApp : ApplicationContext
         if (disposing)
         {
             SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+            _snipHook.Dispose();
+            CloseSnip(restorePet: false);
             _overlays.Dispose();
             _pet?.Dispose();
             _hotkeyWindow.Dispose();
@@ -86,9 +104,16 @@ internal sealed partial class TrayApp : ApplicationContext
         UpdateTray();
     }
 
-    /// <summary>A command from a second launch (--on / --off / --status). Returns 1 if protection is on, 0 if off.</summary>
+    /// <summary>A command from a second launch (--on / --off / --status / --screenshot). Returns 1 if protection is on, 0 if off.</summary>
     private int HandleCommand(int command)
     {
+        if (command == CommandChannel.Screenshot)
+        {
+            // Posted: the caller is blocked in SendMessage until this returns.
+            _ui.Post(_ => StartScreenshot(), null);
+            return _overlays.Active ? 1 : 0;
+        }
+
         if (command == CommandChannel.On && !_overlays.Active)
             Enable();
         else if (command == CommandChannel.Off && _overlays.Active)
@@ -172,6 +197,154 @@ internal sealed partial class TrayApp : ApplicationContext
         _menu.Show(Cursor.Position);
     }
 
+    /// <summary>
+    /// Freezes the screen and opens the screenshot UI. The capture rebuilds the covered areas from
+    /// per-window captures (see <see cref="ScreenCapture"/>), so protection stays on throughout.
+    /// </summary>
+    private void StartScreenshot()
+    {
+        if (_capturing || _snip is not null)
+            return;
+        _capturing = true;
+        bool protecting = _overlays.Active && _useAffinity;
+        IReadOnlyList<Rectangle> covered = protecting ? _overlays.CoveredAreas : [];
+
+        // The pet keeps itself above every topmost window, so it would sit on top of the screenshot UI.
+        HidePet();
+
+        // Off the UI thread: it takes a few hundred ms, and the UI thread keeps the overlays on top.
+        var worker = new Thread(() =>
+        {
+            ScreenSnapshot? shot = null;
+            Exception? error = null;
+            try
+            {
+                shot = ScreenCapture.Take(covered);
+            }
+            catch (Exception e)
+            {
+                error = e;
+            }
+            _ui.Post(_ => ShowSnip(shot, error, protecting), null);
+        })
+        {
+            IsBackground = true,
+            Name = "ScreenCheat capture",
+        };
+        worker.SetApartmentState(ApartmentState.MTA);
+        worker.Start();
+    }
+
+    private void StartScreenshotFromMenu()
+    {
+        // Give the menu a moment to leave the screen before it is photographed.
+        var delay = new System.Windows.Forms.Timer { Interval = 200 };
+        delay.Tick += (_, _) =>
+        {
+            delay.Dispose();
+            StartScreenshot();
+        };
+        delay.Start();
+    }
+
+    private void ShowSnip(ScreenSnapshot? shot, Exception? error, bool protecting)
+    {
+        _capturing = false;
+        if (shot is null)
+        {
+            RestorePet();
+            MessageBox.Show($"截图失败：{error?.Message}", AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+
+        _shot = shot;
+        _snip = new SnipWindow(shot, SaveScreenshot, CopyScreenshot);
+        _snip.Finished += () => _ui.Post(_ => CloseSnip(), null);
+        try
+        {
+            // Protection may have come on while capturing; the frozen picture must not be recorded either way.
+            _snip.Show(protect: protecting || (_overlays.Active && _useAffinity));
+        }
+        catch (Win32Exception e)
+        {
+            CloseSnip();
+            MessageBox.Show($"无法打开截图：{e.Message}", AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private void CloseSnip(bool restorePet = true)
+    {
+        _snip?.Dispose();
+        _snip = null;
+        _shot?.Dispose();
+        _shot = null;
+        if (restorePet)
+            RestorePet();
+    }
+
+    private void RestorePet()
+    {
+        if (_overlays.Active)
+            ShowOrHidePet();
+    }
+
+    private void CopyScreenshot(Bitmap picture)
+    {
+        try
+        {
+            Clipboard.SetImage(picture);
+        }
+        catch (ExternalException e)
+        {
+            MessageBox.Show($"复制到剪贴板失败（可能被其他程序占用）：{e.Message}", AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    /// <summary>Asks where to save; returns true once the picture is written.</summary>
+    private bool SaveScreenshot(IWin32Window owner, Bitmap picture)
+    {
+        string folder = Directory.Exists(_settings.ScreenshotFolder)
+            ? _settings.ScreenshotFolder!
+            : Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
+        using var dialog = new SaveFileDialog
+        {
+            Title = "保存截图",
+            Filter = "PNG 图片|*.png|JPEG 图片|*.jpg|BMP 图片|*.bmp",
+            FileName = $"截图_{DateTime.Now:yyyyMMdd_HHmmss}.png",
+            InitialDirectory = folder,
+            DefaultExt = "png",
+            AddExtension = true,
+            OverwritePrompt = true,
+        };
+        if (dialog.ShowDialog(owner) != DialogResult.OK)
+            return false;
+
+        try
+        {
+            string extension = Path.GetExtension(dialog.FileName).ToLowerInvariant();
+            if (extension is ".jpg" or ".jpeg")
+            {
+                ImageCodecInfo jpeg = ImageCodecInfo.GetImageEncoders().First(codec => codec.FormatID == ImageFormat.Jpeg.Guid);
+                using var parameters = new EncoderParameters(1);
+                parameters.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 95L);
+                picture.Save(dialog.FileName, jpeg, parameters);
+            }
+            else
+            {
+                picture.Save(dialog.FileName, extension == ".bmp" ? ImageFormat.Bmp : ImageFormat.Png);
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ExternalException)
+        {
+            MessageBox.Show(owner, $"保存失败：{e.Message}", AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return false;
+        }
+
+        _settings.ScreenshotFolder = Path.GetDirectoryName(dialog.FileName);
+        _settings.Save();
+        return true;
+    }
+
     /// <summary>Re-creates the overlays after a settings or display change, if protection is on.</summary>
     private void RefreshOverlays()
     {
@@ -182,6 +355,8 @@ internal sealed partial class TrayApp : ApplicationContext
 
     private void UpdateTray()
     {
+        // Only while protection is on: with it off, other screenshot tools work and keep their hotkey.
+        _snipHook.Active = _overlays.Active && !_hotkeyDialogOpen;
         _tray.Icon = _overlays.Active ? _iconOn : _iconOff;
         _tray.Text = _overlays.Active
             ? $"{AppName}：防录屏已开启"
@@ -211,6 +386,13 @@ internal sealed partial class TrayApp : ApplicationContext
         if (_hotkeyRegistered)
             toggle.ShortcutKeyDisplayString = _hotkey.ToString();
         _menu.Items.Add(toggle);
+        var snip = new ToolStripMenuItem("截图", null, (_, _) => StartScreenshotFromMenu())
+        {
+            Enabled = !_capturing && _snip is null,
+        };
+        if (_overlays.Active && _snipHook.Installed)
+            snip.ShortcutKeyDisplayString = _snipHotkey.ToString();
+        _menu.Items.Add(snip);
         _menu.Items.Add(new ToolStripSeparator());
 
         bool coversAll = _settings.Monitors.Count == 0;
@@ -255,7 +437,8 @@ internal sealed partial class TrayApp : ApplicationContext
         {
             Checked = _settings.EnableOnStart,
         });
-        _menu.Items.Add(new ToolStripMenuItem("修改热键…", null, (_, _) => ChangeHotkey()));
+        _menu.Items.Add(new ToolStripMenuItem("修改开关热键…", null, (_, _) => ChangeHotkey()));
+        _menu.Items.Add(new ToolStripMenuItem("修改截图热键…", null, (_, _) => ChangeSnipHotkey()));
         _menu.Items.Add(new ToolStripSeparator());
         _menu.Items.Add(new ToolStripMenuItem("退出", null, (_, _) => Exit()));
     }
@@ -281,17 +464,27 @@ internal sealed partial class TrayApp : ApplicationContext
 
     private void ChangeHotkey()
     {
-        // Release the hotkey first so pressing the current combination lands in the dialog.
+        // Release the hotkeys first so pressing the current combination lands in the dialog.
         _hotkeyWindow.Unregister();
-        using (var dialog = new HotkeyDialog(_hotkey))
+        _hotkeyDialogOpen = true;
+        UpdateTray();
+        using (var dialog = new HotkeyDialog(_hotkey, "修改开关热键"))
         {
             if (dialog.ShowDialog() == DialogResult.OK)
             {
-                _hotkey = dialog.Result;
-                _settings.Hotkey = _hotkey.ToString();
-                _settings.Save();
+                if (dialog.Result == _snipHotkey)
+                {
+                    MessageBox.Show($"{dialog.Result} 已用作截图热键，请换一个。", AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+                else
+                {
+                    _hotkey = dialog.Result;
+                    _settings.Hotkey = _hotkey.ToString();
+                    _settings.Save();
+                }
             }
         }
+        _hotkeyDialogOpen = false;
 
         _hotkeyRegistered = _hotkeyWindow.Register(_hotkey);
         if (!_hotkeyRegistered)
@@ -299,6 +492,32 @@ internal sealed partial class TrayApp : ApplicationContext
             MessageBox.Show($"热键 {_hotkey} 已被其他程序占用，请换一个。", AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         UpdateTray(); // the tooltip shows the hotkey
+    }
+
+    private void ChangeSnipHotkey()
+    {
+        // Stop swallowing the combination so it can be typed into the dialog.
+        _hotkeyDialogOpen = true;
+        UpdateTray();
+        using (var dialog = new HotkeyDialog(_snipHotkey, "修改截图热键"))
+        {
+            if (dialog.ShowDialog() == DialogResult.OK)
+            {
+                if (dialog.Result == _hotkey)
+                {
+                    MessageBox.Show($"{dialog.Result} 已用作开关热键，请换一个。", AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+                else
+                {
+                    _snipHotkey = dialog.Result;
+                    _snipHook.Combo = _snipHotkey;
+                    _settings.ScreenshotHotkey = _snipHotkey.ToString();
+                    _settings.Save();
+                }
+            }
+        }
+        _hotkeyDialogOpen = false;
+        UpdateTray();
     }
 
     private void OnDisplaySettingsChanged(object? sender, EventArgs e)
@@ -311,6 +530,7 @@ internal sealed partial class TrayApp : ApplicationContext
 
     private void Exit()
     {
+        CloseSnip(restorePet: false);
         _overlays.Hide();
         HidePet();
         _tray.Visible = false;

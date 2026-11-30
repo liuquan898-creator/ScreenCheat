@@ -5,11 +5,11 @@ internal sealed class HotkeyDialog : Form
 {
     private readonly Label _display;
 
-    public HotkeyDialog(KeyCombo current)
+    public HotkeyDialog(KeyCombo current, string title)
     {
         Result = current;
 
-        Text = "修改热键";
+        Text = title;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;

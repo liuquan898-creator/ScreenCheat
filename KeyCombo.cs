@@ -8,6 +8,9 @@ internal readonly record struct KeyCombo(uint Modifiers, Keys Key)
 {
     public static readonly KeyCombo Default = new(MOD_CONTROL | MOD_ALT, Keys.F9);
 
+    /// <summary>Same as WeCom's screenshot, which only captures black while protection is on.</summary>
+    public static readonly KeyCombo ScreenshotDefault = new(MOD_ALT | MOD_SHIFT, Keys.A);
+
     /// <summary>
     /// True when the combination is safe to grab system-wide: a real key, and either a
     /// modifier or a function key, so plain typing is never swallowed.

@@ -15,6 +15,12 @@ internal sealed class Settings
     /// <summary>Toggle hotkey, e.g. "Ctrl+Alt+F9".</summary>
     public string Hotkey { get; set; } = KeyCombo.Default.ToString();
 
+    /// <summary>Screenshot hotkey, taken over from other programs while protection is on.</summary>
+    public string ScreenshotHotkey { get; set; } = KeyCombo.ScreenshotDefault.ToString();
+
+    /// <summary>Folder the last screenshot was saved to; null = Pictures.</summary>
+    public string? ScreenshotFolder { get; set; }
+
     /// <summary>Device names of the monitors to cover (\\.\DISPLAY1); empty means all of them.</summary>
     public List<string> Monitors { get; set; } = [];
 

@@ -39,6 +39,9 @@ internal sealed class OverlayManager : IDisposable
 
     public bool Active => _overlays.Count > 0;
 
+    /// <summary>Screen rectangles currently blacked out for capture tools, in physical pixels.</summary>
+    public IReadOnlyList<Rectangle> CoveredAreas => _overlays.Select(overlay => overlay.Bounds).ToList();
+
     /// <summary>
     /// Another window of ours (the pet) to keep above other apps' topmost windows,
     /// just below the overlays. Zero for none.

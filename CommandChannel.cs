@@ -3,7 +3,7 @@ using static ScreenCheat.NativeMethods;
 namespace ScreenCheat;
 
 /// <summary>
-/// Lets a second launch (<c>--on</c>, <c>--off</c>, <c>--status</c>) control the running instance.
+/// Lets a second launch (<c>--on</c>, <c>--off</c>, <c>--status</c>, <c>--screenshot</c>) control the running instance.
 /// The running instance's hidden hotkey window answers a private message synchronously, so the
 /// caller returns only after the change is on screen — a screenshot taken right after is correct.
 /// </summary>
@@ -12,6 +12,7 @@ internal static class CommandChannel
     public const int Status = 0;
     public const int On = 1;
     public const int Off = 2;
+    public const int Screenshot = 3;
 
     /// <summary>WM_APP + 1. wParam is the command; the reply is 1 if protection is on, 0 if off.</summary>
     public const int Message = 0x8001;

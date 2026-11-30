@@ -11,6 +11,7 @@ internal static class Program
     /// once the screen shows it (exit code 0, or 1 if it did not take effect); otherwise start with
     /// protection on / off, overriding the "enable on start" setting (on by default).
     /// <c>--status</c>: exit code 1 if protection is on, 0 if off, 2 if no instance is running.
+    /// <c>--screenshot</c>: open the running instance's screenshot UI (exit code 0), or 2 if none is running.
     /// <c>--exit</c>: tell the running instance to quit, then return.
     /// <c>--test-no-affinity</c>: verification only; overlays are created without the capture mark,
     /// so a screenshot shows whether they really are see-through.
@@ -31,14 +32,17 @@ internal static class Program
         int? command = HasArg(args, "--status") ? CommandChannel.Status
             : HasArg(args, "--on") ? CommandChannel.On
             : HasArg(args, "--off") ? CommandChannel.Off
+            : HasArg(args, "--screenshot") ? CommandChannel.Screenshot
             : null;
         if (command is int c && CommandChannel.TrySend(c, out bool active))
         {
             if (c == CommandChannel.Status)
                 return active ? 1 : 0;
+            if (c == CommandChannel.Screenshot)
+                return 0;
             return active == (c == CommandChannel.On) ? 0 : 1;
         }
-        if (command == CommandChannel.Status)
+        if (command is CommandChannel.Status or CommandChannel.Screenshot)
             return 2;
 
         using var singleInstance = new Mutex(initiallyOwned: true, MutexName, out bool isFirst);
