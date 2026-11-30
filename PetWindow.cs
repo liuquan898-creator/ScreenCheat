@@ -6,7 +6,7 @@ namespace ScreenCheat;
 
 /// <summary>
 /// The desktop pet shown while protection is on: a small always-on-top, per-pixel-alpha
-/// window that plays <see cref="PetArt"/>. Drag it with the left button; the right button
+/// window that plays an <see cref="IPetLook"/>. Drag it with the left button; the right button
 /// asks for the app menu. It never takes focus.
 /// </summary>
 internal sealed class PetWindow : NativeWindow, IDisposable
@@ -16,6 +16,7 @@ internal sealed class PetWindow : NativeWindow, IDisposable
 
     private readonly System.Windows.Forms.Timer _frames = new() { Interval = FrameMs };
     private readonly long _start = Environment.TickCount64;
+    private IPetLook _look;
     private Size _size;
     private float _scale;
     private IntPtr _memDc, _dib, _oldBitmap;
@@ -24,8 +25,10 @@ internal sealed class PetWindow : NativeWindow, IDisposable
     private bool _dragging;
     private Point _dragCursorStart, _dragWindowStart;
 
-    public PetWindow()
+    /// <param name="look">What the pet looks like. The window takes ownership.</param>
+    public PetWindow(IPetLook look)
     {
+        _look = look;
         CreateHandle(new CreateParams
         {
             Caption = "ScreenCheat Pet",
@@ -74,6 +77,16 @@ internal sealed class PetWindow : NativeWindow, IDisposable
         _frames.Start();
     }
 
+    /// <summary>Switches to another look, taking ownership of it; the old one is disposed.</summary>
+    public void SetLook(IPetLook look)
+    {
+        IPetLook old = _look;
+        _look = look;
+        old.Dispose();
+        if (Visible)
+            Render();
+    }
+
     public void Hide()
     {
         _frames.Stop();
@@ -88,6 +101,7 @@ internal sealed class PetWindow : NativeWindow, IDisposable
         Hide();
         _frames.Dispose();
         FreeSurface();
+        _look.Dispose();
         if (Handle != IntPtr.Zero)
             DestroyHandle();
     }
@@ -235,7 +249,7 @@ internal sealed class PetWindow : NativeWindow, IDisposable
         if (_graphics is null)
             return;
         _graphics.Clear(Color.Transparent);
-        PetArt.Draw(_graphics, (Environment.TickCount64 - _start) / 1000f);
+        _look.Draw(_graphics, (Environment.TickCount64 - _start) / 1000f);
         _graphics.Flush(System.Drawing.Drawing2D.FlushIntention.Sync);
 
         var size = new SIZE { Width = _size.Width, Height = _size.Height };

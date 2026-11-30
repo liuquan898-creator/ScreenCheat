@@ -16,4 +16,9 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- Desktop pet looks, loaded by PetLooks as "Pets.<file name>". -->
+    <EmbeddedResource Include="Pets\*.png" LogicalName="Pets.%(Filename)%(Extension)" />
+  </ItemGroup>
+
 </Project>

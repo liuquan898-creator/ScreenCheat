@@ -27,8 +27,11 @@ internal sealed class Settings
     /// <summary>Turn protection on as soon as the app starts (overridden by --on / --off).</summary>
     public bool EnableOnStart { get; set; } = true;
 
-    /// <summary>Show the hacker desktop pet while protection is on.</summary>
+    /// <summary>Show the desktop pet while protection is on.</summary>
     public bool ShowPet { get; set; } = true;
+
+    /// <summary>Which look the pet has: a built-in id ("hoodie", "hacker", …) or "file:name" for %AppData%\ScreenCheat\pets\name.png.</summary>
+    public string PetLook { get; set; } = PetLooks.DefaultId;
 
     /// <summary>Where the user last dropped the pet (top-left, physical pixels); null = bottom-right of the primary screen.</summary>
     public int? PetX { get; set; }

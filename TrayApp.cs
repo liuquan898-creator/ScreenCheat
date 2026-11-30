@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
@@ -158,7 +159,7 @@ internal sealed partial class TrayApp : ApplicationContext
         {
             if (_pet is null)
             {
-                _pet = new PetWindow();
+                _pet = new PetWindow(PetLooks.LoadOrDefault(_settings.PetLook));
                 _pet.Moved += location =>
                 {
                     _settings.PetX = location.X;
@@ -171,10 +172,43 @@ internal sealed partial class TrayApp : ApplicationContext
             _pet.Show(saved);
             _overlays.Companion = _pet.Handle;
         }
-        catch (Win32Exception)
+        catch (Exception e) when (e is Win32Exception or PetLookException)
         {
             // The pet is only a status hint; protection works without it.
             HidePet();
+        }
+    }
+
+    private void SetPetLook(string id)
+    {
+        IPetLook look;
+        try
+        {
+            look = PetLooks.Load(id);
+        }
+        catch (PetLookException e)
+        {
+            MessageBox.Show($"无法使用这个形象：{e.Message}", AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        _settings.PetLook = id;
+        _settings.Save();
+        if (_pet is null)
+            look.Dispose(); // shown the next time the pet appears
+        else
+            _pet.SetLook(look);
+    }
+
+    private static void OpenPetFolder()
+    {
+        try
+        {
+            Directory.CreateDirectory(PetLooks.Folder);
+            Process.Start(new ProcessStartInfo(PetLooks.Folder) { UseShellExecute = true })?.Dispose();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception)
+        {
+            MessageBox.Show($"无法打开文件夹 {PetLooks.Folder}：{e.Message}", AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 
@@ -415,6 +449,7 @@ internal sealed partial class TrayApp : ApplicationContext
         {
             Checked = _settings.ShowPet,
         });
+        _menu.Items.Add(BuildPetLookMenu());
         if (_settings.ShowPet && _settings.PetX is not null)
         {
             _menu.Items.Add(new ToolStripMenuItem("宠物回到右下角", null, (_, _) =>
@@ -437,6 +472,34 @@ internal sealed partial class TrayApp : ApplicationContext
         _menu.Items.Add(new ToolStripMenuItem("修改截图热键…", null, (_, _) => ChangeSnipHotkey()));
         _menu.Items.Add(new ToolStripSeparator());
         _menu.Items.Add(new ToolStripMenuItem("退出", null, (_, _) => Exit()));
+    }
+
+    /// <summary>The built-in looks, then the user's own pictures (re-read each time the menu opens).</summary>
+    private ToolStripMenuItem BuildPetLookMenu()
+    {
+        var menu = new ToolStripMenuItem("宠物形象");
+        void AddLooks(IEnumerable<PetLookInfo> looks)
+        {
+            foreach (PetLookInfo look in looks)
+            {
+                // "&&": a file name like "a&b" would otherwise turn into an access-key underline.
+                menu.DropDownItems.Add(new ToolStripMenuItem(look.Name.Replace("&", "&&"), null, (_, _) => SetPetLook(look.Id))
+                {
+                    Checked = look.Id == _settings.PetLook,
+                });
+            }
+        }
+
+        AddLooks(PetLooks.BuiltInLooks);
+        IReadOnlyList<PetLookInfo> custom = PetLooks.CustomLooks();
+        if (custom.Count > 0)
+        {
+            menu.DropDownItems.Add(new ToolStripSeparator());
+            AddLooks(custom);
+        }
+        menu.DropDownItems.Add(new ToolStripSeparator());
+        menu.DropDownItems.Add(new ToolStripMenuItem("打开自定义形象文件夹…", null, (_, _) => OpenPetFolder()));
+        return menu;
     }
 
     private void ToggleMonitor(string device)
