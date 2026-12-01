@@ -27,7 +27,7 @@ internal sealed partial class TrayApp : ApplicationContext
     private bool _hotkeyRegistered;
     private bool _hotkeyDialogOpen;
     private PetWindow? _pet;
-    private IPetAnimation _petAnimation = new HackerPet(); // what the pet window plays
+    private IPetAnimation _petAnimation = PetCatalog.CreateBuiltIn(PetCatalog.HackerId); // what the pet window plays
     private string _petId = PetCatalog.HackerId;           // which pet _petAnimation is
     private float _petDecodedScale;                        // the largest scale its frames were decoded for
     private string? _petLoading;                           // "id|scale" being decoded in the background
