@@ -25,7 +25,7 @@ internal interface IPetAnimation : IDisposable
     void Draw(Graphics g, float scale, Size pixels, float seconds);
 }
 
-/// <summary>A built-in pet drawn in code (<see cref="PetArt"/>, <see cref="KnightArt"/>), sharp at any scale.</summary>
+/// <summary>A built-in pet drawn in code (<see cref="PetArt"/>, <see cref="KnightArt"/>, <see cref="MonkArt"/>), sharp at any scale.</summary>
 /// <param name="draw">Draws the picture at a time in seconds, in logical units.</param>
 internal sealed class DrawnPet(Size size, int frameInterval, Action<Graphics, float> draw) : IPetAnimation
 {
@@ -276,9 +276,10 @@ internal static class PetCatalog
 {
     public const string HackerId = "hacker";
     public const string KnightId = "knight";
+    public const string MonkId = "monk";
 
     /// <summary>To add a built-in pet, implement <see cref="IPetAnimation"/> and list it here and in <see cref="CreateBuiltIn"/>.</summary>
-    public static readonly IReadOnlyList<PetChoice> BuiltIn = [new(HackerId, "小黑客"), new(KnightId, "暗骑士")];
+    public static readonly IReadOnlyList<PetChoice> BuiltIn = [new(HackerId, "小黑客"), new(KnightId, "暗骑士"), new(MonkId, "小和尚")];
 
     /// <summary>
     /// In Pictures rather than AppData: easy to find when dropping a GIF in, and Explorer on some
@@ -307,9 +308,10 @@ internal static class PetCatalog
 
     public static IPetAnimation CreateBuiltIn(string id) => id switch
     {
-        // ~15 fps is plenty for the hacker's idle loop; the knight's quick cut needs 25.
+        // ~15 fps is plenty for the hacker's idle loop; the knight's quick cut and the monk's knock need 25.
         HackerId => new DrawnPet(new Size(PetArt.Width, PetArt.Height), 66, PetArt.Draw),
         KnightId => new DrawnPet(new Size(KnightArt.Width, KnightArt.Height), 40, KnightArt.Draw),
+        MonkId => new DrawnPet(new Size(MonkArt.Width, MonkArt.Height), 40, MonkArt.Draw),
         _ => throw new ArgumentOutOfRangeException(nameof(id), id, "not a built-in pet"),
     };
 
