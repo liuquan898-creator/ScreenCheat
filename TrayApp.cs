@@ -210,9 +210,9 @@ internal sealed partial class TrayApp : ApplicationContext
 
     private float PetZoom => _settings.PetZoom is >= 0.5f and <= 2f ? _settings.PetZoom : 1f;
 
-    /// <summary>The pet the settings ask for, or the hacker when that one is gone or would not load.</summary>
+    /// <summary>The pet the settings ask for, or the default one when that one is gone or would not load.</summary>
     private string WantedPet =>
-        _settings.Pet != _petFailed && PetCatalog.Exists(_settings.Pet) ? _settings.Pet : PetCatalog.HackerId;
+        _settings.Pet != _petFailed && PetCatalog.Exists(_settings.Pet) ? _settings.Pet : PetCatalog.DefaultId;
 
     /// <summary>
     /// Makes sure the wanted pet is loaded. Built-in pets switch at once; pictures from the pets

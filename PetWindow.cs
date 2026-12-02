@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Drawing.Imaging;
 using static ScreenCheat.NativeMethods;
 
@@ -7,16 +8,19 @@ namespace ScreenCheat;
 /// <summary>
 /// The desktop pet shown while protection is on: a small always-on-top, per-pixel-alpha
 /// window that plays an <see cref="IPetAnimation"/>. Drag it with the left button; the right
-/// button asks for the app menu. It never takes focus.
+/// button asks for the app menu. It never takes focus. While it shows a <see cref="IReactivePet"/>,
+/// it tells it about keys, clicks and the cursor anywhere on the desktop.
 /// </summary>
 internal sealed class PetWindow : NativeWindow, IDisposable
 {
     private const int MarginLogical = 16;
 
     private readonly System.Windows.Forms.Timer _frames = new();
+    private readonly RawInputListener _input = new();
     private IPetAnimation _animation;
     private float _zoom;
-    private long _start = Environment.TickCount64;
+    private long _start = Stopwatch.GetTimestamp(); // TickCount64 moves in 15.6 ms steps; frames are 15–31 ms apart
+    private Point _cursor; // where the cursor was last frame, to notice it moving
     private int _shownFrame = int.MinValue; // what the window shows now; skips redrawing an unchanged frame
     private Size _size;
     private float _scale;
@@ -53,11 +57,15 @@ internal sealed class PetWindow : NativeWindow, IDisposable
         _zoom = zoom;
         _frames.Interval = animation.FrameInterval;
         if (restart)
-            _start = Environment.TickCount64;
+            _start = Stopwatch.GetTimestamp();
         _shownFrame = int.MinValue;
         UpdateScale();
         if (Visible)
+        {
+            if (restart)
+                Listen();
             Render();
+        }
     }
 
     /// <summary>Raised after the user drops the pet somewhere new (top-left, physical pixels).</summary>
@@ -96,6 +104,7 @@ internal sealed class PetWindow : NativeWindow, IDisposable
         }
 
         _shownFrame = int.MinValue;
+        Listen();
         Render();
         SetWindowPos(Handle, below != IntPtr.Zero ? below : HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         Visible = true;
@@ -105,6 +114,7 @@ internal sealed class PetWindow : NativeWindow, IDisposable
     public void Hide()
     {
         _frames.Stop();
+        _input.Stop();
         EndDrag();
         if (Visible)
             SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW);
@@ -126,6 +136,12 @@ internal sealed class PetWindow : NativeWindow, IDisposable
         {
             case WM_MOUSEACTIVATE:
                 m.Result = MA_NOACTIVATE;
+                return;
+            case WM_SETCURSOR:
+                // The window class has no cursor, so without this the pointer keeps whatever the last
+                // window set: a spinner, an I-beam. A hand says it can be stroked, dragged and right-clicked.
+                Cursor.Current = Cursors.Hand;
+                m.Result = 1;
                 return;
             case WM_LBUTTONDOWN:
                 _dragging = true;
@@ -160,8 +176,52 @@ internal sealed class PetWindow : NativeWindow, IDisposable
                     Render();
                 m.Result = IntPtr.Zero;
                 return;
+            case WM_INPUT:
+                if (_input.Read(m.LParam) is PetStimulus stimulus && _animation is IReactivePet pet)
+                {
+                    pet.Notice(stimulus, Seconds);
+                    KeepPace();
+                }
+                break; // DefWindowProc still has to see it
         }
         base.WndProc(ref m);
+    }
+
+    private double Seconds => Stopwatch.GetElapsedTime(_start).TotalSeconds;
+
+    /// <summary>Listens to input for a reacting pet (and only then), and tells it the user is here.</summary>
+    private void Listen()
+    {
+        if (_animation is not IReactivePet pet)
+        {
+            _input.Stop();
+            return;
+        }
+        _input.Start(Handle);
+        if (GetCursorPos(out POINT cursor))
+            _cursor = new Point(cursor.X, cursor.Y);
+        pet.Notice(PetStimulus.Shown, Seconds);
+    }
+
+    /// <summary>Tells a reacting pet where the cursor is, when it has moved since the last frame.</summary>
+    private void WatchCursor(IReactivePet pet, double seconds)
+    {
+        if (!GetCursorPos(out POINT point))
+            return;
+        var cursor = new Point(point.X, point.Y);
+        if (cursor == _cursor)
+            return;
+        _cursor = cursor;
+        Point origin = Location;
+        pet.Watch(new PointF((cursor.X - origin.X) / _scale, (cursor.Y - origin.Y) / _scale), seconds);
+    }
+
+    /// <summary>Follows the animation's frame rate, which may change from frame to frame.</summary>
+    private void KeepPace()
+    {
+        int interval = _animation.FrameInterval;
+        if (_frames.Interval != interval)
+            _frames.Interval = interval;
     }
 
     private void EndDrag()
@@ -263,10 +323,15 @@ internal sealed class PetWindow : NativeWindow, IDisposable
     {
         if (_graphics is null)
             return;
-        float seconds = (Environment.TickCount64 - _start) / 1000f;
+        double seconds = Seconds;
+        if (_animation is IReactivePet pet)
+            WatchCursor(pet, seconds);
         int frame = _animation.FrameAt(seconds);
         if (frame >= 0 && frame == _shownFrame)
+        {
+            KeepPace();
             return;
+        }
         _shownFrame = frame;
 
         _graphics.Clear(Color.Transparent);
@@ -279,5 +344,6 @@ internal sealed class PetWindow : NativeWindow, IDisposable
         var source = new POINT();
         var blend = new BLENDFUNCTION { SourceConstantAlpha = 255, AlphaFormat = AC_SRC_ALPHA };
         UpdateLayeredWindow(Handle, IntPtr.Zero, IntPtr.Zero, ref size, _memDc, ref source, 0, ref blend, ULW_ALPHA);
+        KeepPace();
     }
 }

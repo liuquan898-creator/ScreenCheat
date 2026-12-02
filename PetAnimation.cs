@@ -12,17 +12,50 @@ internal interface IPetAnimation : IDisposable
     /// <summary>Size at 100% (96 DPI, zoom 1), in logical pixels.</summary>
     Size Size { get; }
 
-    /// <summary>How often the pet window checks for a new frame, in milliseconds.</summary>
+    /// <summary>How often the pet window checks for a new frame, in milliseconds. Read again after every frame.</summary>
     int FrameInterval { get; }
 
     /// <summary>The frame showing at <paramref name="seconds"/>, or -1 when every tick is a new picture.</summary>
-    int FrameAt(float seconds);
+    int FrameAt(double seconds);
 
     /// <summary>
     /// Draws the picture at <paramref name="seconds"/> onto a cleared surface of <paramref name="pixels"/>,
     /// which is <see cref="PetCatalog.PixelSize"/> of <see cref="Size"/> at <paramref name="scale"/>.
     /// </summary>
-    void Draw(Graphics g, float scale, Size pixels, float seconds);
+    /// <remarks>
+    /// Seconds are a double because the pet can run for days: a float second count has 8 ms steps
+    /// after a day and 16 ms after two, which a 30 fps animation shows as stutter.
+    /// </remarks>
+    void Draw(Graphics g, float scale, Size pixels, double seconds);
+}
+
+/// <summary>Something the user just did that a <see cref="IReactivePet"/> may react to.</summary>
+internal enum PetStimulus
+{
+    /// <summary>The pet window has just been shown. Counts as the user being around, nothing more.</summary>
+    Shown,
+
+    /// <summary>A key went down (auto-repeat of a held key does not count).</summary>
+    Key,
+
+    /// <summary>A mouse button went down.</summary>
+    Click,
+
+    /// <summary>The mouse wheel turned.</summary>
+    Wheel,
+}
+
+/// <summary>
+/// A pet that reacts to the user's typing and mouse. The pet window feeds it only while it is
+/// showing, and only "a key went down", "a button went down", "the wheel turned" and where the cursor
+/// is: never which key.
+/// </summary>
+internal interface IReactivePet
+{
+    void Notice(PetStimulus stimulus, double seconds);
+
+    /// <summary>The cursor has moved to <paramref name="cursor"/>: logical pixels from the pet's top-left, at zoom 1.</summary>
+    void Watch(PointF cursor, double seconds);
 }
 
 /// <summary>A built-in pet drawn in code (<see cref="PetArt"/>, <see cref="KnightArt"/>), sharp at any scale.</summary>
@@ -33,12 +66,12 @@ internal sealed class DrawnPet(Size size, int frameInterval, Action<Graphics, fl
 
     public int FrameInterval => frameInterval;
 
-    public int FrameAt(float seconds) => -1;
+    public int FrameAt(double seconds) => -1;
 
-    public void Draw(Graphics g, float scale, Size pixels, float seconds)
+    public void Draw(Graphics g, float scale, Size pixels, double seconds)
     {
         g.ScaleTransform(scale, scale);
-        draw(g, seconds);
+        draw(g, (float)seconds);
     }
 
     public void Dispose()
@@ -83,7 +116,7 @@ internal sealed class FramePet : IPetAnimation
 
     public int FrameCount => _frames.Length;
 
-    public int FrameAt(float seconds)
+    public int FrameAt(double seconds)
     {
         if (_frames.Length == 1)
             return 0;
@@ -92,7 +125,7 @@ internal sealed class FramePet : IPetAnimation
         return i >= 0 ? i + 1 : ~i;
     }
 
-    public void Draw(Graphics g, float scale, Size pixels, float seconds)
+    public void Draw(Graphics g, float scale, Size pixels, double seconds)
     {
         int index = FrameAt(seconds);
         Bitmap frame = _frames[index];
@@ -277,8 +310,11 @@ internal static class PetCatalog
     public const string HackerId = "hacker";
     public const string KnightId = "knight";
 
+    /// <summary>The pet a fresh install shows.</summary>
+    public const string DefaultId = DeskCatPet.BlackId;
+
     /// <summary>To add a built-in pet, implement <see cref="IPetAnimation"/> and list it here and in <see cref="CreateBuiltIn"/>.</summary>
-    public static readonly IReadOnlyList<PetChoice> BuiltIn = [new(HackerId, "小黑客"), new(KnightId, "暗骑士")];
+    public static readonly IReadOnlyList<PetChoice> BuiltIn = [.. DeskCatPet.Choices, .. CatPet.Choices, new(HackerId, "小黑客"), new(KnightId, "暗骑士")];
 
     /// <summary>
     /// In Pictures rather than AppData: easy to find when dropping a GIF in, and Explorer on some
@@ -310,6 +346,8 @@ internal static class PetCatalog
         // ~15 fps is plenty for the hacker's idle loop; the knight's quick cut needs 25.
         HackerId => new DrawnPet(new Size(PetArt.Width, PetArt.Height), 66, PetArt.Draw),
         KnightId => new DrawnPet(new Size(KnightArt.Width, KnightArt.Height), 40, KnightArt.Draw),
+        _ when DeskCatPet.IsDeskCat(id) => DeskCatPet.Load(id),
+        _ when CatPet.IsCat(id) => CatPet.Load(id),
         _ => throw new ArgumentOutOfRangeException(nameof(id), id, "not a built-in pet"),
     };
 
