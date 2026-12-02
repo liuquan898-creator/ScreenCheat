@@ -425,4 +425,29 @@ internal static class NativeMethods
     /// <summary>Explorer's file name order: "2.png" before "10.png".</summary>
     [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)]
     public static extern int StrCmpLogicalW(string a, string b);
+
+    // ---- Leaving the launcher's job ----
+
+    public const int JobObjectBasicProcessIdList = 3;
+
+    /// <summary>The variable-length list, with room for a single process id.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct JOBOBJECT_BASIC_PROCESS_ID_LIST
+    {
+        public uint NumberOfAssignedProcesses, NumberOfProcessIdsInList;
+        public UIntPtr ProcessId;
+    }
+
+    [DllImport("kernel32.dll")]
+    public static extern IntPtr GetCurrentProcess();
+
+    /// <summary>With a null job: whether the process is in any job at all.</summary>
+    [DllImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool IsProcessInJob(IntPtr process, IntPtr job, [MarshalAs(UnmanagedType.Bool)] out bool result);
+
+    /// <summary>With a null job: asks about the job the calling process is in.</summary>
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool QueryInformationJobObject(IntPtr job, int infoClass, out JOBOBJECT_BASIC_PROCESS_ID_LIST info, uint length, out uint returned);
 }

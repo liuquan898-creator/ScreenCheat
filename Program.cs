@@ -17,6 +17,8 @@ internal static class Program
     /// to a PNG / JPG / BMP without turning protection off; exit code 0 when saved, 1 otherwise.
     /// <c>--test-no-affinity</c>: verification only; overlays are created without the capture mark,
     /// so a screenshot shows whether they really are see-through.
+    /// <c>--detached</c>: internal; added when a launch that shares a job with its launcher has
+    /// Explorer start it again outside that job (see <see cref="JobEscape"/>). That first launch returns 0 at once.
     /// </summary>
     [STAThread]
     private static int Main(string[] args)
@@ -50,6 +52,13 @@ internal static class Program
         }
         if (command is CommandChannel.Status or CommandChannel.Screenshot)
             return 2;
+
+        // About to become the resident instance. Started from inside a launcher's job it would be
+        // ended along with the launcher (see JobEscape), so Explorer starts it again and this copy exits.
+        bool taken = Mutex.TryOpenExisting(MutexName, out Mutex? other);
+        other?.Dispose();
+        if (!taken && !HasArg(args, JobEscape.DetachedArg) && JobEscape.SharesJob() && JobEscape.TryRelaunchOutside(args))
+            return 0;
 
         using var singleInstance = new Mutex(initiallyOwned: true, MutexName, out bool isFirst);
         if (!isFirst)
