@@ -4,7 +4,7 @@ using static ScreenCheat.NativeMethods;
 
 namespace ScreenCheat;
 
-internal enum MarkTool { None, Rectangle, Arrow, Text, Mosaic }
+internal enum MarkTool { None, Rectangle, Arrow, Text, Mosaic, Pen }
 
 /// <summary>One annotation on a screenshot, in snapshot (window) coordinates.</summary>
 internal sealed class Mark
@@ -23,10 +23,10 @@ internal sealed class Mark
 
     public Color Color { get; set; }
 
-    /// <summary>Line width (rectangle, arrow), font size in pixels (text) or brush diameter (mosaic).</summary>
+    /// <summary>Line width (rectangle, arrow, pen), font size in pixels (text) or brush diameter (mosaic).</summary>
     public float Size { get; set; }
 
-    /// <summary>Rectangle and arrow: start and end. Mosaic: the brush path. Text: top-left corner.</summary>
+    /// <summary>Rectangle and arrow: start and end. Mosaic and pen: the brush path. Text: top-left corner.</summary>
     public List<Point> Points { get; } = [];
 
     /// <summary>Text marks only; lines separated by '\n'.</summary>
@@ -81,6 +81,9 @@ internal sealed class MarkPainter : IDisposable
             case MarkTool.Mosaic:
                 DrawMosaic(g, mark);
                 break;
+            case MarkTool.Pen:
+                DrawPen(g, mark);
+                break;
         }
     }
 
@@ -97,9 +100,19 @@ internal sealed class MarkPainter : IDisposable
                 SizeF size = MeasureText(mark, out _);
                 int pad = (int)Math.Ceiling(mark.Size * 0.3f) + 3;
                 return Rectangle.Inflate(new Rectangle(mark.Points[0], Size.Ceiling(size)), pad, pad);
+            case MarkTool.Pen:
+                return PenBounds(mark.Points, mark.Size);
             default:
                 return MosaicBounds(mark.Points, mark.Size);
         }
+    }
+
+    /// <summary>Repaint area for a pen stroke, or for its last segment.</summary>
+    public static Rectangle PenBounds(IReadOnlyList<Point> points, float size)
+    {
+        int left = points.Min(p => p.X), right = points.Max(p => p.X), top = points.Min(p => p.Y), bottom = points.Max(p => p.Y);
+        int reach = (int)Math.Ceiling(size / 2) + 2;
+        return Rectangle.FromLTRB(left - reach, top - reach, right + reach + 1, bottom + reach + 1);
     }
 
     /// <summary>Repaint area for the last segment of a mosaic stroke.</summary>
@@ -198,6 +211,20 @@ internal sealed class MarkPainter : IDisposable
             new PointF(headBase.X + n.X * halfWidth, headBase.Y + n.Y * halfWidth),
             new PointF(headBase.X - n.X * halfWidth, headBase.Y - n.Y * halfWidth),
         });
+    }
+
+    /// <summary>A freehand line through the dragged path; a click without moving leaves a dot.</summary>
+    private static void DrawPen(Graphics g, Mark mark)
+    {
+        if (mark.Points.Count == 1 || mark.Points.All(p => p == mark.Points[0]))
+        {
+            Point p = mark.Points[0];
+            using var dot = new SolidBrush(mark.Color);
+            g.FillEllipse(dot, p.X - mark.Size / 2, p.Y - mark.Size / 2, mark.Size, mark.Size);
+            return;
+        }
+        using var pen = new Pen(mark.Color, mark.Size) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        g.DrawLines(pen, mark.Points.ToArray());
     }
 
     private void DrawMosaic(Graphics g, Mark mark)
