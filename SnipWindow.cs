@@ -8,7 +8,7 @@ namespace ScreenCheat;
 /// <summary>
 /// The screenshot UI: one window over the whole virtual screen showing the frozen snapshot. Hover
 /// highlights the window under the cursor and a click selects it; dragging selects an area. The
-/// selection can then be moved, resized, marked up (box, arrow, text, mosaic), copied
+/// selection can then be moved, resized, marked up (box, arrow, pen, text, mosaic), copied
 /// (完成 / Enter / double-click / Ctrl+C) or saved (保存 / Ctrl+S). Esc leaves.
 /// </summary>
 /// <remarks>
@@ -42,6 +42,7 @@ internal sealed class SnipWindow : NativeWindow, IDisposable, IMessageFilter
     {
         [MarkTool.Rectangle] = [2, 4, 6],
         [MarkTool.Arrow] = [2, 4, 6],
+        [MarkTool.Pen] = [2, 4, 6],
         [MarkTool.Text] = [16, 22, 30],
         [MarkTool.Mosaic] = [16, 28, 44],
     };
@@ -49,12 +50,12 @@ internal sealed class SnipWindow : NativeWindow, IDisposable, IMessageFilter
     // Last choices, kept for the rest of this run.
     private static readonly Dictionary<MarkTool, int> SizeChoice = new()
     {
-        [MarkTool.Rectangle] = 0, [MarkTool.Arrow] = 0, [MarkTool.Text] = 1, [MarkTool.Mosaic] = 1,
+        [MarkTool.Rectangle] = 0, [MarkTool.Arrow] = 0, [MarkTool.Pen] = 1, [MarkTool.Text] = 1, [MarkTool.Mosaic] = 1,
     };
 
     private static readonly Dictionary<MarkTool, int> ColorChoice = new()
     {
-        [MarkTool.Rectangle] = 0, [MarkTool.Arrow] = 0, [MarkTool.Text] = 0, [MarkTool.Mosaic] = 0,
+        [MarkTool.Rectangle] = 0, [MarkTool.Arrow] = 0, [MarkTool.Pen] = 0, [MarkTool.Text] = 0, [MarkTool.Mosaic] = 0,
     };
 
     private const byte DimAlpha = 110;
@@ -87,7 +88,7 @@ internal sealed class SnipWindow : NativeWindow, IDisposable, IMessageFilter
     private float _scale = 1f;
     private Rectangle _label, _toolbar, _options;
     private MarkTool _tool;
-    private Mark? _drawing;          // box, arrow or mosaic stroke being dragged
+    private Mark? _drawing;          // box, arrow, pen or mosaic stroke being dragged
     private Mark? _editing;          // text being typed
     private bool _finished;
 
@@ -600,13 +601,15 @@ internal sealed class SnipWindow : NativeWindow, IDisposable, IMessageFilter
         if (_drawing is null)
             return;
         var q = new Point(Math.Clamp(p.X, _sel.Left, _sel.Right - 1), Math.Clamp(p.Y, _sel.Top, _sel.Bottom - 1));
-        if (_drawing.Tool == MarkTool.Mosaic)
+        if (_drawing.Tool is MarkTool.Mosaic or MarkTool.Pen)
         {
             Point last = _drawing.Points[^1];
             if (Math.Abs(q.X - last.X) + Math.Abs(q.Y - last.Y) < 2)
                 return;
             _drawing.Points.Add(q);
-            Invalidate(MarkPainter.MosaicBounds([last, q], _drawing.Size));
+            Invalidate(_drawing.Tool == MarkTool.Pen
+                ? MarkPainter.PenBounds([last, q], _drawing.Size)
+                : MarkPainter.MosaicBounds([last, q], _drawing.Size));
             return;
         }
         Rectangle before = _painter.Bounds(_drawing);
@@ -620,7 +623,7 @@ internal sealed class SnipWindow : NativeWindow, IDisposable, IMessageFilter
         _drawing = null;
         if (mark is null)
             return;
-        bool drawn = mark.Tool == MarkTool.Mosaic
+        bool drawn = mark.Tool is MarkTool.Mosaic or MarkTool.Pen
             || Math.Abs(mark.Points[1].X - mark.Points[0].X) + Math.Abs(mark.Points[1].Y - mark.Points[0].Y) >= 3;
         if (drawn)
             _marks.Add(mark);
@@ -846,6 +849,7 @@ internal sealed class SnipWindow : NativeWindow, IDisposable, IMessageFilter
         {
             (ItemKind.Tool, (int)MarkTool.Rectangle, Px(36)),
             (ItemKind.Tool, (int)MarkTool.Arrow, Px(36)),
+            (ItemKind.Tool, (int)MarkTool.Pen, Px(36)),
             (ItemKind.Tool, (int)MarkTool.Text, Px(36)),
             (ItemKind.Tool, (int)MarkTool.Mosaic, Px(36)),
             (ItemKind.Separator, 0, Px(9)),
@@ -1145,6 +1149,11 @@ internal sealed class SnipWindow : NativeWindow, IDisposable, IMessageFilter
                 g.DrawLine(pen, x + s * 0.15f, y + s * 0.85f, x + s * 0.85f, y + s * 0.15f);
                 g.DrawLine(pen, x + s * 0.85f, y + s * 0.15f, x + s * 0.45f, y + s * 0.15f);
                 g.DrawLine(pen, x + s * 0.85f, y + s * 0.15f, x + s * 0.85f, y + s * 0.55f);
+                break;
+            case MarkTool.Pen:
+                // A freehand squiggle.
+                g.DrawBezier(pen, x + s * 0.08f, y + s * 0.7f, x + s * 0.3f, y - s * 0.05f,
+                    x + s * 0.65f, y + s * 1.05f, x + s * 0.92f, y + s * 0.3f);
                 break;
             case MarkTool.Text:
                 g.DrawLine(pen, x + s * 0.15f, y + s * 0.15f, x + s * 0.85f, y + s * 0.15f);
