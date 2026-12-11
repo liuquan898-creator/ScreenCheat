@@ -16,7 +16,7 @@ namespace ScreenCheat;
 /// see black instead of the frozen picture. Everything is in physical pixels; window coordinates
 /// are screen coordinates minus the snapshot origin.
 /// </remarks>
-internal sealed class SnipWindow : NativeWindow, IDisposable
+internal sealed class SnipWindow : NativeWindow, IDisposable, IMessageFilter
 {
     private enum Drag { None, Pending, Select, Move, Resize, Button, Draw }
 
@@ -129,6 +129,7 @@ internal sealed class SnipWindow : NativeWindow, IDisposable
         // No input method until a text mark is being typed: otherwise a Chinese IME would swallow
         // the keys (Esc, Enter) and pop up its composition window.
         _imeContext = ImmAssociateContext(Handle, IntPtr.Zero);
+        Application.AddMessageFilter(this);
 
         UpdateHover(ToClient(Cursor.Position));
         ShowWindow(Handle, SW_SHOW);
@@ -137,6 +138,7 @@ internal sealed class SnipWindow : NativeWindow, IDisposable
 
     public void Dispose()
     {
+        Application.RemoveMessageFilter(this);
         if (Handle != IntPtr.Zero)
         {
             ImmAssociateContext(Handle, _imeContext);
@@ -159,6 +161,21 @@ internal sealed class SnipWindow : NativeWindow, IDisposable
         AttachThreadInput(thisThread, foregroundThread, true);
         SetForegroundWindow(Handle);
         AttachThreadInput(thisThread, foregroundThread, false);
+    }
+
+    /// <summary>
+    /// Translates and dispatches this window's keyboard messages itself. Left to the WinForms message
+    /// loop they go through IsDialogMessage (this is not a WinForms control), which never turns them
+    /// into WM_CHAR or IME composition, so nothing could be typed into a text mark.
+    /// </summary>
+    public bool PreFilterMessage(ref Message m)
+    {
+        if (m.HWnd != Handle || Handle == IntPtr.Zero || m.Msg < WM_KEYFIRST || m.Msg > WM_KEYLAST)
+            return false;
+        var msg = new MSG { hwnd = m.HWnd, message = (uint)m.Msg, wParam = m.WParam, lParam = m.LParam };
+        TranslateMessage(ref msg);
+        DispatchMessageW(ref msg);
+        return true;
     }
 
     protected override void WndProc(ref Message m)
@@ -199,8 +216,8 @@ internal sealed class SnipWindow : NativeWindow, IDisposable
                     EndDrag(ToClient(Cursor.Position), pressButtons: false);
                 return;
             case WM_GETDLGCODE:
-                // The WinForms message loop runs IsDialogMessage on windows that are not WinForms
-                // controls, which would turn Esc / Enter into dialog commands and never deliver them.
+                // Fallback only: PreFilterMessage keeps this window's keys away from the IsDialogMessage
+                // that WinForms runs for non-control windows, which would swallow Esc / Enter as dialog commands.
                 m.Result = DLGC_WANTALLKEYS | DLGC_WANTCHARS;
                 return;
             case WM_KEYDOWN:
