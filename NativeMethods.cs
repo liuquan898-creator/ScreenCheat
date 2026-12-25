@@ -339,7 +339,16 @@ internal static class NativeMethods
     public const int DLGC_WANTALLKEYS = 0x0004;
     public const int DLGC_WANTCHARS = 0x0080;
     public const int WM_CHAR = 0x0102;
+    public const int WM_KEYFIRST = 0x0100;
+    public const int WM_KEYLAST = 0x0109;
     public const int HALFTONE = 4;
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool TranslateMessage(ref MSG msg);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr DispatchMessageW(ref MSG msg);
 
     [DllImport("gdi32.dll")]
     public static extern int SetStretchBltMode(IntPtr hdc, int mode);
