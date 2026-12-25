@@ -16,4 +16,9 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- The built-in cats' pictures, loaded by CatArt as "Pets.<file name>". -->
+    <EmbeddedResource Include="Pets\*.png" LogicalName="Pets.%(Filename)%(Extension)" />
+  </ItemGroup>
+
 </Project>
